@@ -44,6 +44,10 @@ of it may be uploaded publicly:
    `root.img.gz.part00..02`, `d22ap.adt` and `SHA256SUMS`.
 3. Download those files. Put `d22ap.adt` in `research/ipsw-x/` (gitignored).
 
+**On Linux** the same image can be built locally, without a private
+repository: see [herolte-linux-howto.md](herolte-linux-howto.md). Its package
+section covers Fedora, Debian/Ubuntu, Arch and openSUSE.
+
 ## 3. GPU userland (public, GitHub Actions)
 
 Run the **mesa-ios** workflow (it runs on every push to `gpu/`) and download
@@ -67,7 +71,10 @@ python3 tools/mkadt_herolte.py herolte.adt --bank2 --bank2-mb 2048 --iphone8
 python3 tools/herolte-adt-ram-banks.py herolte.adt herolte-3g.adt
 ```
 
-The boot arguments in daily use (they must stay under 608 characters):
+The boot arguments in daily use. The payload's field is 608 bytes and
+`mkpayload.py` truncates to 607: count the line, and keep `herocap=…` at the
+end complete (an earlier version of this line was 614 characters and silently
+lost the last option).
 
 ```sh
 CMDLINE="heroaudio=3 heroquantum=500 debug=0xc keepsyms=1 -noprogress rd=ufsroot0 \
@@ -77,7 +84,7 @@ a5fb_keep_on=1 a5fb_noconsole=1 a5fb_perf=1 a5fb_hz=60 sweetfb_native=1 sweetfb_
 sweetfb_lw=750 sweetfb_lh=1334 sweetfb_gpu=1 cpus=8 herogl=1 sweettop=1 \
 vm_compression_limit=98304 vm_compressor=2 \
 heronoexec=vmd,searchd,ReportCrash,aggregated,analyticsd,cloudd,homed,driverkitd \
-glsb3=1 herogpu_mhz=650 herocpu_mhz=2288 herosb=1 sweetsample=- herocap=coreduetd:20"
+glsb3=1 herogpu_mhz=650 herocpu_mhz=2288 herosb=1 herocap=coreduetd:20"
 
 python3 tools/mkpayload.py kernel.development.herolte herolte.adt payload.bin --cmdline "$CMDLINE"
 ```
@@ -117,6 +124,10 @@ adb pull /tmp/ven/etc/wifi/bcmdhd_clm.blob            drop/wifi/clm.blob
 adb pull /tmp/ven/etc/wifi/nvram.txt_c0_plus          drop/wifi/nvram.txt
 adb shell umount /tmp/ven
 ```
+
+On some firmwares (tested: `G930FXXU8EVG3`) the same blobs are inside the
+SYSTEM partition as `/vendor/etc/wifi/bcmdhd_sta.bin_c0` and
+`nvram_net.txt_c0`; use those if the VENDOR paths do not exist.
 
 Your network: `drop/wifi/network.txt` with the network's name on the first
 line and its WPA2 passphrase on the second (the passphrase is never logged).
@@ -179,7 +190,11 @@ adb shell "head -c $(stat -c %s xnu-boot.img) /dev/block/sda5 | sha256sum"; sha2
 adb reboot
 ```
 
-The first boot takes several minutes. Wi-Fi joins `network.txt` by itself
+The first boot takes several minutes. `hero-run` starts the LaunchServices
+database rebuild at 60 s (`lsd` at 125–130 %, SpringBoard waits for it), so the
+Apple logo can stay for well over five minutes. **Leave the phone untouched**:
+interrupting the rebuild means it starts over on the next boot
+(`HEROLTE_PROGRESS.md`, 2026-11-07). Wi-Fi joins `network.txt` by itself
 about a minute after the home screen; the Wi-Fi icon shows in the status bar.
 
 ## 7. Logs

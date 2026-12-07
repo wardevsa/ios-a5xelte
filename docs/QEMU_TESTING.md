@@ -36,6 +36,11 @@ If dependencies are missing, install them:
   ```sh
   sudo dnf install qemu-system-aarch64 llvm
   ```
+- **openSUSE:**
+  ```sh
+  sudo zypper install qemu-arm llvm
+  ```
+  (`qemu-arm` contains `qemu-system-aarch64`.)
 - **macOS:**
   ```sh
   brew install qemu llvm

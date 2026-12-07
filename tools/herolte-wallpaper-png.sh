@@ -2,7 +2,8 @@
 # HEROLTE: the stock wallpapers' pictures are HEIC (HEVC), and this phone has no HEVC decoder: ImageIO opens
 # them and draws nothing (CollectionsPoster, boot-heic: 0 of 2500560 pixels). Each .HEIC under the root's
 # /Library/Wallpaper is made PNG in place, keeping its name: the .ca packages name their assets by file name,
-# and ImageIO knows a PNG by its first bytes. Run on macOS (sips) as root with the HFSX root mounted read-write.
+# and ImageIO knows a PNG by its first bytes. Run as root with the HFSX root mounted read-write, on macOS
+# (sips) or Linux (heif-convert; on Fedora install libheif-freeworld for HEVC).
 #
 #   herolte-wallpaper-png.sh ROOT [OUT]
 #
@@ -17,12 +18,19 @@ if [ -n "$out" ]; then
     : > "$out/walls/list"
 fi
 made=0 kept=0 n=0
+# macOS has sips; Linux has heif-convert (libheif, with libheif-freeworld for HEVC).
+python=$(command -v python3 || echo /usr/bin/python3)
+if [[ $(uname -s) == Darwin ]]; then
+    heic2png() { /usr/bin/sips -s format png "$1" --out "$2"; }
+else
+    heic2png() { heif-convert -q 100 "$1" "$2.png" >/dev/null && mv -f "$2.png" "$2"; }
+fi
 while IFS= read -r -d '' heic; do
     tmp="$heic.png.tmp"
     # (2026-11-14) widths padded to a multiple of 8 pixels: CoreAnimation reads image rows rounded to 32 bytes, and a
     # 1105-pixel picture with tight rows took backboardd down reading past its end (boot-walls)
-    if /usr/bin/sips -s format png "$heic" --out "$tmp" >/dev/null 2>&1 && [ -s "$tmp" ] &&
-       /usr/bin/python3 "$(dirname "$0")/herolte-png-pad8.py" --file "$tmp" "$tmp.8" >/dev/null && [ -s "$tmp.8" ]; then
+    if heic2png "$heic" "$tmp" >/dev/null 2>&1 && [ -s "$tmp" ] &&
+       "$python" "$(dirname "$0")/herolte-png-pad8.py" --file "$tmp" "$tmp.8" >/dev/null && [ -s "$tmp.8" ]; then
         rm -f "$tmp"
         mv -f "$tmp.8" "$heic"
         chmod 644 "$heic"

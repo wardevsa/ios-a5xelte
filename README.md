@@ -13,6 +13,11 @@ is no Metal.
 the Wi-Fi firmware are not in this repository: you build the iOS root from
 Apple's IPSW in a private repository and take the firmware from your own phone.
 
+**No macOS or private repository?** [docs/herolte-linux-howto.md](docs/herolte-linux-howto.md)
+builds the same iOS root locally on Linux, start to finish, with the fixes the
+local build needs (upstream `apfs-fuse`, the 607-byte boot line, TWRP's `dd`).
+The package lists cover Fedora, Debian/Ubuntu, Arch and openSUSE.
+
 | Area | State |
 | --- | --- |
 | Boot | Samsung S-Boot loads our loader from BOOT (`shim/herolte/`), which starts XNU |
@@ -126,7 +131,7 @@ There is no serial port (the debug UART is wired as SPI on this board). The kern
 
 ## How to do it yourself
 
-You need a Redmi Note 10 Pro (`sweet`, global or Indian variant, SM7150) with an **unlocked bootloader**, a Linux PC, and a GitHub account for the kernel build. This is the exact path used for the screenshots above; other variants or firmware may need changes. **Everything on `userdata` is lost.** Bootloaders, recovery, modem and persist partitions are never touched.
+You need a Redmi Note 10 Pro (`sweet`, global or Indian variant, SM7150) with an **unlocked bootloader**, a Linux PC (the [Linux guide](docs/herolte-linux-howto.md) lists the packages for Fedora, Debian/Ubuntu, Arch and openSUSE), and a GitHub account for the kernel build. This is the exact path used for the screenshots above; other variants or firmware may need changes. **Everything on `userdata` is lost.** Bootloaders, recovery, modem and persist partitions are never touched.
 
 ### 0. Back up the phone
 
