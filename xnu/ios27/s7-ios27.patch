@@ -5118,10 +5118,10 @@ index c822fe6..c6affe8 100644
   * the last 128 KiB of that file line by line into the console (and so the
 diff --git a/bsd/dev/herolte_stubs.c b/bsd/dev/herolte_stubs.c
 new file mode 100644
-index 0000000..fff168b
+index 0000000..8266cf9
 --- /dev/null
 +++ b/bsd/dev/herolte_stubs.c
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,121 @@
 +/*
 + * The Galaxy S7 (HEROLTE, Exynos 8890): the S9's layer is built for this board too, and some of its files that are
 + * compiled for every generic board call into drivers of the S9's or the S8's own hardware. Each of those entry points is
@@ -5132,6 +5132,7 @@ index 0000000..fff168b
 +#include <sys/param.h>
 +#include <sys/systm.h>
 +#include <sys/errno.h>
++#include <stdarg.h>
 +#include <stdbool.h>
 +#include <stdint.h>
 +#include <kern/startup.h>
@@ -5197,6 +5198,28 @@ index 0000000..fff168b
 +uint64_t starlte_hwdog_sleep_feeds(void) { return 0; }
 +bool starlte_amp_set(uint32_t mode);
 +bool starlte_amp_set(uint32_t mode) { (void)mode; return false; }
++
++/* the S8+'s note on the flash before a chip's first start (starlte_overlay.c): never "go on" here */
++bool dream_try_begin(const char *what);
++bool dream_try_begin(const char *what) { (void)what; return false; }
++void dream_try_done(const char *what);
++void dream_try_done(const char *what) { (void)what; }
++
++/* Scion has these two in its Mali driver (drivers/gpu/mali/hakios.mali.c), which iOS 27's kernels do not build */
++void hakios_mali_audio_wake(void);
++void hakios_mali_audio_wake(void) { }
++void hakios_keep(const char *format, ...) __printflike(1, 2);
++void
++hakios_keep(const char *format, ...)
++{
++	char line[256];
++	va_list ap;
++
++	va_start(ap, format);
++	vsnprintf(line, sizeof(line), format, ap);
++	va_end(ap);
++	printf("%s\n", line);
++}
 +
 +/*
 + * Some of the S9's drivers start from a boot argument alone and would program Exynos 9810 or 8895 addresses, which on the
@@ -5313,6 +5336,23 @@ index a958f6b..d314fd9 100644
  	(void)PE_parse_boot_argn("sweetchg", &chg_mode, sizeof(chg_mode));
  	(void)PE_parse_boot_argn("sweetafc", &chg_afc, sizeof(chg_afc));
  	if (chg_mode <= 0) {
+diff --git a/bsd/dev/starlte_overlay.c b/bsd/dev/starlte_overlay.c
+index 4e43c65..33e4270 100644
+--- a/bsd/dev/starlte_overlay.c
++++ b/bsd/dev/starlte_overlay.c
+@@ -589,7 +589,6 @@ out:
+ 	}
+ 	(void)vnode_close(dev, FREAD, ctx);
+ }
+-#endif /* ARM64_BOARD_CONFIG_STARLTE */
+ 
+ /*
+  * (the S8+) A chip started for the first times on this phone: a note on the flash before it is touched, taken away once it is up.
+@@ -636,3 +635,4 @@ dream_try_begin(const char *what)
+ 	printf("dream_try: %s: starting (note on the flash: %d)\n", what, err);
+ 	return true;
+ }
++#endif /* ARM64_BOARD_CONFIG_STARLTE */
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
 index 819a8bd..6efe2f2 100644
 --- a/bsd/kern/bsd_init.c
@@ -5470,7 +5510,7 @@ index 73f4845..8e3110b 100644
  #  DEBUG =          [ BASE KERNEL_DEBUG   BSD_DEBUG   FILESYS_DEBUG   SKYWALK_DEBUG   NETWORKING_DEBUG   IOKIT_DEBUG   LIBKERN_DEBUG      PERF_DBG_DEBUG   MACH_DEBUG   SCHED_DEBUG   VM_DEBUG   SECURITY_DEBUG   ]
 diff --git a/iokit/Kernel/arm/HeroGPU.cpp b/iokit/Kernel/arm/HeroGPU.cpp
 new file mode 100644
-index 0000000..05209b0
+index 0000000..14846e9
 --- /dev/null
 +++ b/iokit/Kernel/arm/HeroGPU.cpp
 @@ -0,0 +1,556 @@
@@ -5641,8 +5681,8 @@ index 0000000..05209b0
 +		OSSafeReleaseNULL(s);
 +		return false;
 +	}
-+	/* wrapped client memory starts wrapDelta bytes into its first page (SweetSurface) */
-+	uint64_t size = ((uint64_t)s->allocSize + s->wrapDelta + 0xfff) & ~0xfffull;
++	/* (wrapped client memory: allocSize runs from its first page and offset has the lead, sweet_surface_wrap_memory) */
++	uint64_t size = ((uint64_t)s->allocSize + 0xfff) & ~0xfffull;
 +	if (size > s->memory->getLength() || size > HEROGPU_MAX_BO_BYTES) {
 +		s->release();
 +		return false;
@@ -5940,7 +5980,7 @@ index 0000000..05209b0
 +			out[4] = s->width;
 +			out[5] = s->height;
 +			out[6] = s->pixelFormat;
-+			out[7] = s->offset + s->wrapDelta;
++			out[7] = s->offset;
 +			out[8] = s->planeCount;
 +			outCount = 9;
 +		}

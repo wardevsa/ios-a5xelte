@@ -21,12 +21,19 @@ for p in patches:
             made[m.group(1)] = '\n'.join(keep) + ('' if '\\ No newline at end of file' in body else '\n')
 lst = scion / 'profiles/ios-27.copy'
 over = s8 / 'ios27/kernel/drivers'
+# Several of the S8+'s drivers are single files, as Scion had them before splitting each into these pieces. Beside the
+# single file the pieces define the same functions twice, or do not compile against its older headers: they are left out.
+split = re.compile(r'bsd/dev/hakios\.(dwc3_\w+|usb_\w+|exynos_camera_\w+|ssp_\w+|sensor_feed|shannon_\w+|cell_\w+|'
+    r'brcmfmac_intx|bcm4361|lx_log)\.c')
+pieces = []
 out, seen, replaced, dropped = [], set(), 0, []
 for line in lst.read_text().splitlines():
     if not line.strip() or line.startswith('#'):
         out.append(line); continue
     src, dst, *attr = line.split(None, 2)          # attr: the file's line for conf/files (tools/fork-conf-files.py)
     seen.add(dst)
+    if attr and 'scion_generic_arm64' in attr[0] and split.fullmatch(dst):
+        pieces.append(dst); continue
     if dst in made:                             # the copy is the patch's own text
         (scion / src).write_text(made[dst], errors='surrogateescape')
         listed = any(re.search(r'(?m)^\+' + re.escape(dst) + r'\s', p.read_text(errors='surrogateescape')) for p in patches)
@@ -45,6 +52,7 @@ for f in extra:                         # drivers only the S8+ has
     if dst in touched: continue
     (scion / 's8plus').mkdir(exist_ok=True)
     shutil.copyfile(f, scion / 's8plus' / f.name); out.append(f's8plus/{f.name} {dst}')
+assert len(pieces) == 45, pieces
 lst.write_text('\n'.join(out) + '\n')
 stage = scion / 'xnu/stage/90_s7.sh'
 stage.write_text('#!/bin/bash\nset -euo pipefail\n' + ''.join(

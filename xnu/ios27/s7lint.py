@@ -1,6 +1,5 @@
 import re,sys,pathlib,collections
 root=pathlib.Path(sys.argv[1])        # the kernel tree
-if not (root/'bsd/conf/files').is_file(): sys.exit(f'no kernel tree at {root}')
 T={'ARM64_BOARD_CONFIG_HEROLTE','HEROLTE','ARM64_BOARD_CONFIG_A5XELTE','A5XELTE','SWEET','SWEET_HFS'}
 F={'ARM64_BOARD_CONFIG_STARLTE','STARLTE','ARM64_BOARD_CONFIG_FRANKEL','FRANKEL','ARM64_BOARD_CONFIG_SWEET','HAKIOS_DEVICE_IS_DREAM2LTE','HAKIOS_DEVICE_IS_GREATLTE'}
 def ev(e):
@@ -38,7 +37,7 @@ def active(txt):
             continue
         if all(s[0] is not False for s in st): out.append(l)
     return '\n'.join(out)
-def clean(t): return re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"',' ',t,flags=re.S)
+def clean(t): return re.sub(r'__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|__printflike\([^()]*\)|__unused\b',' ',re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"',' ',t,flags=re.S))
 files=[]
 for c in root.glob('*/conf/files*'):
     for l in c.read_text(errors='replace').split('\n'):
@@ -84,3 +83,33 @@ for f in files:
     if re.search(r'hakios|starlte|dream|sweet|Sweet|Starb',f):
         for l in act[f].split('\n'):
             if re.match(r'\s*STARTUP\w*\(',l): print(' ',f,l.strip()[:110])
+port=re.compile(r'hakios|starlte|dream|sweet|Sweet|Starb|hero|Hero|frankel')
+print('== functions defined twice in an S7 build')
+nst=re.compile(r'^((?:[A-Za-z_][\w \t\*]*[ \t\*\n])?)([a-z_]\w+)\([^;{}]*\)[^;{}()]*\{',re.M)
+kw={'if','for','while','switch','return','sizeof','defined'}
+twice=collections.defaultdict(set)
+for f in files:
+    if f.endswith('.s') or 'optional' in f: continue
+    for m in nst.finditer(act[f]):
+        if m[2] not in kw and not re.search(r'\bstatic\b|\bSTATIC\b',m[1]) and '::' not in m[0]: twice[m[2]].add(f)
+for n,w in sorted(twice.items()):
+    if len(w)>1 and any(port.search(f) for f in w): print(' ',n,sorted(w))
+print('== called by the port, declared, defined nowhere in an S7 build')
+decl=re.compile(r'^\s*(?!static|return|else|typedef|#)(?:extern\s+)?[A-Za-z_][\w \t\*]*?[ \t\*]([a-z_]\w+)\s*\([^;{}]*\)\s*(?:__\w+[^;]*)?;',re.M)
+protos=set()
+for d in('bsd','osfmk','iokit','pexpert','libkern'):
+    for h in (root/d).rglob('*.h'):
+        if port.search(h.name): protos|=set(decl.findall(clean(active(h.read_text(errors='replace')))))
+for f in files:
+    if port.search(f):
+        for l in act[f].split('\n'):
+            if re.match(r'\s*extern\b',l): protos|=set(decl.findall(l))
+hdef=set()
+for d in('bsd','osfmk','iokit','pexpert','libkern'):
+    for h in (root/d).rglob('*.h'):
+        t=h.read_text(errors='replace')
+        hdef|=set(re.findall(r'#\s*define\s+(\w+)\(',t))|set(re.findall(r'^\s*(?:[\w \t\*]*[ \t\*])?([a-z_]\w+)\([^;{}]*\)\s*\{',t,re.M))
+for f in files:
+    if port.search(f) or port.search(act[f]):
+        u={m for m in re.findall(r'\b([a-z_]\w+)\s*\(','\n'.join(x for x in act[f].split('\n') if not re.match(r'\s*extern\b',x))) if m not in('volatile','kernelAddress') and m in protos and m not in actdef and m not in hdef and m not in alldef.keys()-lost}
+        if u: print(' ',f,'->',' '.join(sorted(u)))
