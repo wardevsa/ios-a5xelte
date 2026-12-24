@@ -26,7 +26,12 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    # The arm64 queue (macos-26) gave no machine in four tries on 24 December 2026; both Intel images have Xcode 26.1 too.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -96,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: xnu-ios27-herolte
+          name: xnu-ios27-herolte-${{ matrix.runner }}
           path: |
             scion/hakios-kernel
             scion/xnu-build.log
