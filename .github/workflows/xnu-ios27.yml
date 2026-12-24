@@ -1,0 +1,103 @@
+name: xnu-ios27
+
+# iOS 27.2.1 kernel for the Galaxy S7: xnu/ios27/README.md
+on:
+  workflow_dispatch:
+  push:
+    branches: [herolte-ios27]
+    paths:
+      - "xnu/ios27/**"
+      - ".github/workflows/xnu-ios27.yml"
+
+concurrency:
+  group: xnu-ios27-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SCION_SHA: 7b94c04742d4840dfd1a96e9dd32eb08466180ce
+  S8PLUS_SHA: ab0f50fe42a2ee13ff760034416dac51bf2afd3d
+  KDK_URL: https://github.com/dortania/KdkSupportPkg/releases/download/25F71/Kernel_Debug_Kit_26.5_build_25F71.dmg
+  OS_PROFILE: ios-27
+  MACHINE_CONFIG: HEROLTE
+  NOWIFI: "1"
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sources
+        run: |
+          get() { git init -q "$1"; git -C "$1" fetch -q --depth 1 "$2" "$3"; git -C "$1" checkout -q FETCH_HEAD; test "$(git -C "$1" rev-parse HEAD)" = "$3"; }
+          get scion https://github.com/Scion-Project/scion-kernel.git "$SCION_SHA"
+          get s8plus https://github.com/Cypsix/s8plus-ios.git "$S8PLUS_SHA"
+          python3 xnu/ios27/prep.py scion s8plus xnu/ios27/s7-ios27.patch
+
+      - name: Tools
+        run: |
+          brew install jq gum bash cmake ninja
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+          sudo chmod +x /usr/local/bin/xcodes
+          XC=$(ls -d /Applications/Xcode_26.1*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] || XC=$(ls -d /Applications/Xcode_26*.app | sort -V | head -1)
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Kernel Debug Kit
+        run: |
+          curl -fsSL --retry 3 -o /tmp/KDK.dmg "$KDK_URL"
+          hdiutil attach -quiet -mountpoint /tmp/kdk /tmp/KDK.dmg
+          sudo installer -pkg /tmp/kdk/KernelDebugKit.pkg -target /
+          hdiutil detach -quiet /tmp/kdk; rm /tmp/KDK.dmg
+          test -d /Library/Developer/KDKs/KDK_26.5_25F71.kdk
+          echo "KDKROOT=/Library/Developer/KDKs/KDK_26.5_25F71.kdk" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: scion
+        run: make kernel
+
+      - name: Errors
+        if: failure()
+        run: |
+          test -f scion/xnu-build.log || exit 0
+          python3 - <<'PY'
+          import re
+          seen, out = set(), []
+          for l in open('scion/xnu-build.log', errors='replace'):
+              l = re.sub(r'\x1b\[[0-9;]*m', '', l).rstrip()
+              if re.search(r':\d+:\d+: (fatal )?error:|^ld: (?!warning)|Undefined symbols|^\s+"_\w+", referenced from', l) and l not in seen:
+                  seen.add(l); out.append(l[-300:])
+          print('\n'.join(out[:200]))
+          esc = lambda s: s.replace('%', '%25').replace('\n', '%0A')
+          print(f'::error title=errors ({len(out)})::' + esc('\n'.join(out)[:30000]))
+          PY
+
+      - name: No ARMv8.1 atomics in the kernel's own code
+        run: |
+          xcrun llvm-objdump -d --no-show-raw-insn scion/hakios-kernel > lse.txt
+          python3 - <<'PY'
+          import collections, re, sys
+          lse = re.compile(r'\s(cas|casp|ldadd|ldclr|ldeor|ldset|ldsmax|ldsmin|ldumax|ldumin|stadd|stclr|steor|stset|stsmax|stsmin|stumax|stumin|swp)[a-z]*\s')
+          f, n = '?', collections.Counter()
+          for l in open('lse.txt', errors='replace'):
+              m = re.match(r'^[0-9a-f]+ <(.+)>:', l)
+              if m: f = m[1]
+              elif lse.search(l) and f not in ('K256', '_K256'): n[f] += 1
+          print(sum(n.values()), 'in', len(n), 'functions', n.most_common(40))
+          sys.exit(1 if n else 0)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu-ios27-herolte
+          path: |
+            scion/hakios-kernel
+            scion/xnu-build.log
+          if-no-files-found: warn
