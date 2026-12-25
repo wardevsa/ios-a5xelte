@@ -23,6 +23,17 @@ cp -R "$S0"/tools/ios27/{metal,metal2,mesa-ios} "$S/tools/ios27/"
 # what lists the programs, their environment and the shader cache: where the kernel's drop zone can write
 grep -rlE '/var/local/(mtl2-|m2v-)' "$S/tools/ios27/metal2" "$S/tools/ios27/metal" "$S/native-metal" "$S/mali-metal/src" |
 	xargs sed -i '' -E 's#(/private)?/var/local/(mtl2-|m2v-)#/private/var/herolte/\2#g'
+# the driver switch builds its names from NMD_VAR (below: the first build looked for its list in /var/local and had no device); the log
+# goes where the compositor may write; and the compositor has a device only while state/metal is there (sbca, below, reads the same)
+python3 - "$S/tools/ios27/metal2/HotMetal2.mm" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+a = '"/var/local/mtl2.log"'; assert t.count(a) >= 2
+t = t.replace(a, '"/private/var/herolte/state/mtl2.log"')
+b = '\treturn mtl2_clients_listed('; assert t.count(b) == 1
+t = t.replace(b, '\tif (!strcmp(getprogname(), "backboardd") && access("/private/var/herolte/state/metal", F_OK) != 0)\n\t\treturn false;\n' + b)
+open(p, 'w').write(t)
+PY
 # --- Mesa 26.2.6 as the host bench has it, for the phone
 SHA=$(sed -n 's/^MESA_SHA256=\([0-9a-f]*\)$/\1/p' "$S/tools/ios27/metal/mk-panvk27.sh")
 PATCHES=$(sed -n '/^PATCHES="/,/"$/p' "$S/tools/ios27/metal/mk-panvk27.sh" | sed -e 's/^PATCHES="//' -e 's/"$//' | tr '\n\t' '  ')
@@ -101,7 +112,7 @@ for x in TurnShaders:sweet_turn_metallib YCbCrProbe:sweet_ycc_probe_metallib Fet
 done
 (cd "$S" && python3 tools/ios27/metal/gen-native-dispatch.py "$M2/bridge/NativeMetalObjects.h" "$M2"
  python3 tools/ios27/metal/gen-no-bridge.py "$M2/bridge/NativeMetalObjects.h" "$W/no-bridge.c")
-$CC -std=c11 -O2 -Wall -DNMD_LIBRARY_NAME='"libmali_metal.dylib"' -I"$M2" -c "$M2/NativeMetalDispatch.c" -o "$W/nmd.o"
+$CC -std=c11 -O2 -Wall -DNMD_VAR='"/private/var/herolte"' -DNMD_LIBRARY_NAME='"libmali_metal.dylib"' -I"$M2" -c "$M2/NativeMetalDispatch.c" -o "$W/nmd.o"
 $CC -std=c11 -O2 -Wall -I"$M2/bridge" -c "$W/no-bridge.c" -o "$W/no-bridge.o"
 $CC -x objective-c++ -std=c++17 -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -Wno-unused-function -bundle -o "$B/StarbiteMetal" \
 	"$M2/HotMetal2.mm" "$M2/NativeBridgeMetalFrontend.mm" -x none "$W/nmd.o" "$W/no-bridge.o" -Wl,-dead_strip -lc++ \
@@ -111,10 +122,24 @@ cp "$M2/Info.plist" "$B/"; cp "$W/stage/libmali_metal.dylib" "$B/"
 # the test program: our kernel's GPU, and the bundle where the drop zone puts it
 sed -i '' -e 's#"StarbiteMali"#"HeroGPU"#g' -e 's#"/System/Library/Extensions/StarbiteMetal.bundle/#"/private/var/herolte/StarbiteMetal.bundle/#' "$S/tools/ios27/metal/mtl27test.m"
 grep -c 'herolte/StarbiteMetal.bundle/StarbiteMetal' "$S/tools/ios27/metal/mtl27test.m"
+# an init sent through a cast objc_msgSend is no init to ARC: the object was released twice (signal 11 on the phone)
+python3 - "$S/tools/ios27/metal/mtl27test.m" <<'PY'
+import re, sys
+p = sys.argv[1]; t = open(p).read()
+t, n = re.subn(r'\(\(id \(\*\)\(id, SEL, mach_port_t\)\)objc_msgSend\)\(\[cls alloc\], sel_registerName\("initWithAcceleratorPort:"\),\s*accel\)',
+               '[(NSObject *)[cls alloc] initWithAcceleratorPort:accel]', t); assert n == 1
+i = t.index('\nint main('); t = t[:i] + '\n@interface NSObject (HeroInit)\n- (id)initWithAcceleratorPort:(mach_port_t)port;\n@end\n' + t[i:]
+open(p, 'w').write(t)
+PY
 $CC -O2 -Wall -o "$W/stage/autorun" "$HERE/autorun.c"
 $CC -O2 -Wall -c "$HERE/crash.c" -o "$W/crash.o"
 $CC -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -o "$W/stage/mtl27test" "$S/tools/ios27/metal/mtl27test.m" "$W/crash.o" -framework Foundation \
 	-framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation
+# --- backboardd's hook (gpu/ios27/build-gfx.sh's s.dylib for the drop zone), which leaves CoreAnimation its Metal renderer while state/metal is there
+python3 "$HERE/sbca-metal.py" "$S0/userland/src/sbca.c" "$W/sbca-metal.c"
+$CC -O2 -Wall -Wno-unused-function -dynamiclib -install_name /usr/lib/sbca.dylib -lobjc -framework IOSurface -framework CoreFoundation \
+	-I"$S0/userland/src" -DSBCA_QC_TABLE='"sbca-qc/24B156.h"' "$W/sbca-metal.c" -o "$W/stage/s.dylib"
+codesign -f -s - "$W/stage/s.dylib"
 codesign -f -s - "$B/libmali_metal.dylib" "$W/stage/mtl27test" "$W/stage/mmtest" "$W/stage/autorun"; codesign -f -s - "$B"
 # --- what must be true of it
 for f in "$B/StarbiteMetal" "$B/libmali_metal.dylib" "$W/stage/mmtest" "$W/stage/mtl27test"; do
@@ -122,6 +147,8 @@ for f in "$B/StarbiteMetal" "$B/libmali_metal.dylib" "$W/stage/mmtest" "$W/stage
 	otool -L "$f" | awk 'NR > 1 { print $1 }' | grep -vE '^(/System/|/usr/lib/|@loader_path/)' && { echo "$f needs more than the system" >&2; exit 1; } || true
 done
 strings - "$B/libmali_metal.dylib" | grep -x HeroGPU > /dev/null
-strings - "$B/StarbiteMetal" | grep /private/var/herolte/mtl2-clients > /dev/null
-rm -rf "$OUT/StarbiteMetal.bundle"; cp -R "$B" "$OUT/"; cp "$W"/stage/{mmtest,mtl27test,autorun} "$OUT/"
+for x in mtl2-clients mtl2-native mtl2-native-stay state/metal state/mtl2.log; do strings - "$B/StarbiteMetal" | grep -x "/private/var/herolte/$x" > /dev/null; done
+strings - "$B/StarbiteMetal" | grep -E '^(/private)?/var/local/(mtl2|m2v)' && { echo "a list is still looked for in /var/local" >&2; exit 1; } || true
+for x in state/metal lib/libsbgl.dylib; do strings - "$W/stage/s.dylib" | grep -x "/private/var/herolte/$x" > /dev/null; done
+rm -rf "$OUT/StarbiteMetal.bundle"; cp -R "$B" "$OUT/"; cp "$W"/stage/{mmtest,mtl27test,autorun} "$OUT/"; mkdir -p "$OUT/lib"; cp "$W/stage/s.dylib" "$OUT/lib/"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS)
