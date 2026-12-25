@@ -17,6 +17,7 @@ MS=$W/build/mesa; MB=$MS/build-vk26; mkdir -p "$MS" "$W/stage" "$W/sym"
 rm -rf "$S"; mkdir -p "$S/tools/ios27" "$S/tools/mesa"
 cp -R "$S0"/{mali-metal,native-metal} "$S/"
 cp -R "$S0/tools/mesa/air" "$S/tools/mesa/"
+mkdir -p "$S/drivers/gpu"; cp -R "$S0/drivers/gpu/mali" "$S/drivers/gpu/"   # (hakios.mali_va.h, the fake GPU's addresses)
 cp -R "$S0"/tools/ios27/{metal,metal2,mesa-ios} "$S/tools/ios27/"
 (cd "$S" && patch -s -p1 < "$HERE/mali-metal-v5.patch")
 # what lists the programs, their environment and the shader cache: where the kernel's drop zone can write
