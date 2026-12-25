@@ -108,9 +108,13 @@ $CC -x objective-c++ -std=c++17 -fobjc-arc -O2 -Wall -Wno-deprecated-declaration
 	-framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation
 xcrun strip -x "$B/StarbiteMetal"
 cp "$M2/Info.plist" "$B/"; cp "$W/stage/libmali_metal.dylib" "$B/"
+# the test program: our kernel's GPU, and the bundle where the drop zone puts it
+sed -i '' -e 's#"StarbiteMali"#"HeroGPU"#g' -e 's#"/System/Library/Extensions/StarbiteMetal.bundle/#"/private/var/herolte/StarbiteMetal.bundle/#' "$S/tools/ios27/metal/mtl27test.m"
+grep -c 'herolte/StarbiteMetal.bundle/StarbiteMetal' "$S/tools/ios27/metal/mtl27test.m"
+$CC -O2 -Wall -o "$W/stage/autorun" "$HERE/autorun.c"
 $CC -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -o "$W/stage/mtl27test" "$S/tools/ios27/metal/mtl27test.m" -framework Foundation \
 	-framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation
-codesign -f -s - "$B/libmali_metal.dylib" "$W/stage/mtl27test" "$W/stage/mmtest"; codesign -f -s - "$B"
+codesign -f -s - "$B/libmali_metal.dylib" "$W/stage/mtl27test" "$W/stage/mmtest" "$W/stage/autorun"; codesign -f -s - "$B"
 # --- what must be true of it
 for f in "$B/StarbiteMetal" "$B/libmali_metal.dylib" "$W/stage/mmtest" "$W/stage/mtl27test"; do
 	test "$(lipo -archs "$f")" = arm64
@@ -118,5 +122,5 @@ for f in "$B/StarbiteMetal" "$B/libmali_metal.dylib" "$W/stage/mmtest" "$W/stage
 done
 strings - "$B/libmali_metal.dylib" | grep -x HeroGPU > /dev/null
 strings - "$B/StarbiteMetal" | grep /private/var/herolte/mtl2-clients > /dev/null
-rm -rf "$OUT/StarbiteMetal.bundle"; cp -R "$B" "$OUT/"; cp "$W"/stage/{mmtest,mtl27test} "$OUT/"
+rm -rf "$OUT/StarbiteMetal.bundle"; cp -R "$B" "$OUT/"; cp "$W"/stage/{mmtest,mtl27test,autorun} "$OUT/"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS)
