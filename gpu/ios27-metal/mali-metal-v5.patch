@@ -1463,3 +1463,100 @@ index 699b6f3..57f93e3 100644
     free(checked);
     return ok;
  }
+diff --git a/native-metal/src/mesa/shader_cache.c b/native-metal/src/mesa/shader_cache.c
+index 1f73339..6ca52ea 100644
+--- a/native-metal/src/mesa/shader_cache.c
++++ b/native-metal/src/mesa/shader_cache.c
+@@ -3,9 +3,12 @@
+  * varying layout) and the code, with a BLAKE3 hash of them that is checked on every load: one that does not match is a
+  * miss, and is written again. A write goes to a temporary file renamed into place, so a reader never sees half of one. */
+ #include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -22,9 +25,70 @@ struct mm_cache_header {
+    blake3_hash sum; /* of what follows the header */
+ };
+ 
++/* The pack (gpu/ios27-metal/mkpack.py): "mmpack01", the entries' count and four bytes unused, then for each entry, in the
++ * keys' order, the key, its offset and its length; then the entries, each what its own file would hold. */
++struct mm_pack_index {
++   blake3_hash key;
++   uint64_t at, size;
++};
++static const uint8_t *mm_pack;
++static size_t mm_pack_size;
++static uint32_t mm_pack_count;
++
++static void
++mm_pack_open(void)
++{
++   const char *path = getenv("MM_SHADER_PACK");
++   struct stat st;
++   const int fd = path && *path ? open(path, O_RDONLY) : -1;
++   if (fd < 0)
++      return;
++   if (fstat(fd, &st) == 0 && st.st_size > 16) {
++      const uint8_t *p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
++      uint32_t n = 0;
++      if (p != MAP_FAILED) {
++         memcpy(&n, p + 8, sizeof(n));
++         if (!memcmp(p, "mmpack01", 8) && n <= ((size_t)st.st_size - 16) / sizeof(struct mm_pack_index)) {
++            mm_pack_size = (size_t)st.st_size;
++            mm_pack_count = n;
++            mm_pack = p;
++         } else {
++            munmap((void *)p, (size_t)st.st_size);
++         }
++      }
++   }
++   close(fd);
++   mm_log(MM_DRIVER ": %s: %u shaders made ahead", path, mm_pack_count);
++}
++
++/* A stream over the pack's entry of KEY, or NULL */
++static FILE *
++mm_pack_find(const blake3_hash key)
++{
++   uint32_t lo = 0, hi = mm_pack_count;
++   while (lo < hi) {
++      const uint32_t mid = lo + (hi - lo) / 2;
++      struct mm_pack_index e;
++      memcpy(&e, mm_pack + 16 + mid * sizeof(e), sizeof(e));
++      const int c = memcmp(e.key, key, sizeof(blake3_hash));
++      if (c == 0) {
++         if (e.size == 0 || e.at > mm_pack_size || e.size > mm_pack_size - e.at)
++            return NULL;
++         return fmemopen((void *)(uintptr_t)(mm_pack + e.at), (size_t)e.size, "rb");
++      }
++      if (c < 0)
++         lo = mid + 1;
++      else
++         hi = mid;
++   }
++   return NULL;
++}
++
+ void
+ mm_shader_cache_open(struct mm_shader_cache *c, const char *dir)
+ {
++   static pthread_once_t pack_once = PTHREAD_ONCE_INIT;
++   pthread_once(&pack_once, mm_pack_open);
+    c->dir[0] = 0;
+    if (!dir || !*dir)
+       return;
+@@ -53,6 +117,8 @@ mm_shader_cache_load(struct mm_shader_cache *c, const blake3_hash key, void *inf
+    char path[600];
+    mm_cache_path(c, key, path, sizeof(path));
+    FILE *f = fopen(path, "rb");
++   if (!f)
++      f = mm_pack_find(key);
+    if (!f)
+       return false;
+    struct mm_cache_header h;
