@@ -113,10 +113,10 @@ $CC -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -o "$W/stage/mtl27test" "$
 codesign -f -s - "$B/libmali_metal.dylib" "$W/stage/mtl27test" "$W/stage/mmtest"; codesign -f -s - "$B"
 # --- what must be true of it
 for f in "$B/StarbiteMetal" "$B/libmali_metal.dylib" "$W/stage/mmtest" "$W/stage/mtl27test"; do
-	lipo -archs "$f" | grep -qx arm64
+	test "$(lipo -archs "$f")" = arm64
 	otool -L "$f" | awk 'NR > 1 { print $1 }' | grep -vE '^(/System/|/usr/lib/|@loader_path/)' && { echo "$f needs more than the system" >&2; exit 1; } || true
 done
-strings - "$B/libmali_metal.dylib" | grep -qx HeroGPU
-strings - "$B/StarbiteMetal" | grep -q /private/var/herolte/mtl2-clients
+strings - "$B/libmali_metal.dylib" | grep -x HeroGPU > /dev/null
+strings - "$B/StarbiteMetal" | grep /private/var/herolte/mtl2-clients > /dev/null
 rm -rf "$OUT/StarbiteMetal.bundle"; cp -R "$B" "$OUT/"; cp "$W"/stage/{mmtest,mtl27test} "$OUT/"
 (cd "$OUT" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS)
