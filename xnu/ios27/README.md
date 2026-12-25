@@ -1,6 +1,6 @@
 # iOS 27.2.1 kernel for the Galaxy S7 (HEROLTE, Exynos 8890)
 
-Built by `.github/workflows/xnu-ios27.yml` from fixed commits. Status: compiles and links (first at `8c9ce237`, run 51685166320, artifact `hakios-kernel`), with no instruction newer than ARMv8.0 found in its code. Not run on a phone; there is no iOS 27 root for it yet.
+Built by `.github/workflows/xnu-ios27.yml` from fixed commits. Status: compiles and links, with no instruction newer than ARMv8.0 found in its code. Not run on a phone. Kernels before the S7 had its own boot arguments (`osfmk/arm/herolte_bootargs.h`) cannot run iOS 27: `rootrw=`, `sweetacl=`, the app sandbox and the first clock were the S9's only.
 
 | Layer | Source |
 |---|---|

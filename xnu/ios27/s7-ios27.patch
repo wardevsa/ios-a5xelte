@@ -5354,9 +5354,18 @@ index 4e43c65..33e4270 100644
  }
 +#endif /* ARM64_BOARD_CONFIG_STARLTE */
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-index 819a8bd..6efe2f2 100644
+index 819a8bd..843a1a3 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
+@@ -1027,7 +1027,7 @@ bsd_init(void)
+ 	IOSecureBSDRoot(rootdevice);
+ 
+ 	mountlist.tqh_first->mnt_flag |= MNT_ROOTFS;
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	/* iOS 27 on STARLTE: boot-arg sweetacl=1: ACLs evaluated on the root (iOS's container dirs are
+ 	 * mode 000 + an ACL; HFS only honours ACLs with extended security on the mount) */
+ 	{
 @@ -1262,6 +1262,10 @@ bsdinit_task(void)
  	/* Starbite iOS overlay from the OS store, before launchd reads anything
  	 * (bsd/dev/starlte_overlay.c). */
@@ -5368,10 +5377,190 @@ index 819a8bd..6efe2f2 100644
  #endif
  
  	load_init_program(p);
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 9405fbc..3980b16 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5533,7 +5533,7 @@ bad:
+ 		}
+ 
+ #if CONFIG_PROC_RESOURCE_LIMITS
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		/*
+ 		 * boot-arg sweetspeed&32 logs launchd's spawn resource limits; sweetspeed&256 drops the kqworkloop limits (their
+ 		 * hard-limit notification has no receiver here, so the "fatal port" kills the daemon at once from its own
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index ec6a31e..b8cc999 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2122,7 +2122,7 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	{
+ 		/* how the traced process (sweettracename=) ended: status and exit reason (first 30) */
+ 		static int left = 30;
+@@ -2141,7 +2141,7 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	}
+ #endif
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	{
+ 		/* how every process ends (boot-arg sweetspeed&32) */
+ 		static int eleft = 400;
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+index d12ac39..daae6c7 100644
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3666,7 +3666,7 @@ csops_audittoken(__unused proc_t p, struct csops_audittoken_args *uap, __unused
+ }
+ 
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ /*
+  * No App Sandbox on SWEET macOS (sweetappsandbox=1 keeps it): a sandboxed app's libsystem_secinit
+  * issues sandbox extensions while setting up its sandbox, our Sandbox policy stand-in answers
+@@ -3965,7 +3965,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ 			goto out;
+ 		}
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		if (forself) {
+ 			sweet_strip_app_sandbox((uint8_t *)start, length);
+ 		}
+@@ -4010,7 +4010,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ 			}
+ 		}
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		{
+ 			uint8_t *copy = kalloc_data(length, Z_WAITOK);
+ 			if (copy == NULL) {
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+index 3b9ce06..9926fc9 100644
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -1385,7 +1385,7 @@ sigaltstack(__unused proc_t p, struct sigaltstack_args *uap, __unused int32_t *r
+ }
+ 
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ static void sweet_sig_note(proc_t from, proc_t to, int sig, const char *how, uint64_t ns, uint64_t code);
+ #define SWEET_SIG_NOTE(f, t, s, h, n, c) sweet_sig_note(f, t, s, h, n, c)
+ #else
+@@ -1579,7 +1579,7 @@ out_failed_copyin:
+ }
+ 
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE) || defined(ARM64_BOARD_CONFIG_SWEET)
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #include <pexpert/pexpert.h>
+ /* Diagnostics (boot-arg sweetspeed&32): who signals whom, and how processes end (kern_exit.c); a kernel backtrace of
+  * every SIGKILL a process sends itself (psignal_internal) */
+@@ -2128,7 +2128,7 @@ psignal_internal(proc_t p, task_t task, thread_t thread, int flavor, int signum,
+ 	if ((signum == SIGKILL || signum == SIGTERM) && p != PROC_NULL) {
+ 		SWEET_SIG_NOTE(current_proc(), p, signum, "psignal", signal_reason ? signal_reason->osr_namespace : 0,
+ 		    signal_reason ? signal_reason->osr_code : 0);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		{
+ 			/* kernel backtrace of self-sent SIGKILLs (boot-arg sweetspeed&32) */
+ 			static int btleft = 80;
+diff --git a/bsd/kern/subr_xxx.c b/bsd/kern/subr_xxx.c
+index 2f30b59..440b3ef 100644
+--- a/bsd/kern/subr_xxx.c
++++ b/bsd/kern/subr_xxx.c
+@@ -183,7 +183,7 @@ nullsys(void)
+ int
+ nosys(__unused struct proc *p, __unused struct nosys_args *args, __unused int32_t *retval)
+ {
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	{
+ 		/* which syscall a new userland (macOS 26) wants that this kernel lacks; capped */
+ 		static int left = 200;
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+index 129615d..589f310 100644
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -340,7 +340,7 @@ static uint64_t sweet_sandbox_seen;
+  * sandbox is enforced: every process already has every right it names); what changes is that the programs that ask for
+  * one go on as on an iPhone instead of taking their error path. TCC's own decisions are unchanged.
+  */
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #define SWEET_SBX_EXT_DEFAULT   1
+ #else
+ #define SWEET_SBX_EXT_DEFAULT   0
+diff --git a/bsd/sweet_hfs/core/hfs_vfsutils.c b/bsd/sweet_hfs/core/hfs_vfsutils.c
+index 72f841d..5629fd1 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsutils.c
++++ b/bsd/sweet_hfs/core/hfs_vfsutils.c
+@@ -203,7 +203,7 @@ OSErr hfs_MountHFSPlusVolume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vhp,
+ 	/* don't mount a writable volume if its dirty, it must be cleaned by fsck_hfs */
+ 	if ((hfsmp->hfs_flags & HFS_READ_ONLY) == 0 && hfsmp->jnl == NULL &&
+ 	    (SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask) == 0) {
+-#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		/*
+ 		 * SWEET never unmounts its root (no clean shutdown yet), and
+ 		 * there is no fsck_hfs before the root mount: take it anyway.
+@@ -216,7 +216,7 @@ OSErr hfs_MountHFSPlusVolume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vhp,
+ 			printf("hfs_mounthfsplus: cannot mount dirty non-journaled volumes\n");
+ 		}
+ 		return (EINVAL);
+-#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		}
+ #endif
+ 	}
+diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
+index 742c1f4..6923ebd 100644
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -1250,7 +1250,7 @@ vfs_mountroot(void)
+ 
+ 		mp = vfs_rootmountalloc_internal(vfsp, "root_device");
+ 		mp->mnt_devvp = rootvp;
+-#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		/*
+ 		 * SWEET has no data volume: /private/var lives on the root, so
+ 		 * boot-arg rootrw=1 mounts it read-write from the start. STARLTE
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 4e74e8c..7186aff 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -1229,7 +1229,7 @@ mount_common(const char *fstypename, vnode_t pvp, vnode_t vp,
+ 			goto out1;
+ 		}
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		/*
+ 		 * The built-in HFS sets MNT_CPROTECT itself (bsd/sweet_hfs/sweet_hfs_pclass.c, boot-arg
+ 		 * sweetspeed&0x200000) and nothing in user space was told: an update mount keeps it.
 diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
-index 0eb6784..92b8b0f 100644
+index 0eb6784..413030e 100644
 --- a/bsd/vm/vm_unix.c
 +++ b/bsd/vm/vm_unix.c
+@@ -857,7 +857,7 @@ log_unnest_badness(
+ 	    vm_map_offset_t, s,
+ 	    vm_map_offset_t, e,
+ 	    vm_map_offset_t, lowest_unnestable_addr);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	{
+ 		/* sweetquiet=1: macOS processes unnest on every exec here (the trap-emulated arm64e
+ 		 * code); the line fills the 16 KiB pmsg ring that carries the panic log to TWRP */
 @@ -1879,6 +1879,52 @@ done:
  	return error;
  }
@@ -5508,6 +5697,39 @@ index 73f4845..8e3110b 100644
  #  RELEASE =        [ BASE KERNEL_RELEASE BSD_RELEASE FILESYS_RELEASE SKYWALK_RELEASE NETWORKING_RELEASE IOKIT_RELEASE LIBKERN_RELEASE    PERF_DBG_RELEASE MACH_RELEASE SCHED_RELEASE VM_RELEASE SECURITY_RELEASE ]
  #  DEVELOPMENT =    [ BASE KERNEL_DEV     BSD_DEV     FILESYS_DEV     SKYWALK_DEV     NETWORKING_DEV     IOKIT_DEV     LIBKERN_DEV        PERF_DBG_DEV     MACH_DEV     SCHED_DEV     VM_DEV     SECURITY_DEV     ]
  #  DEBUG =          [ BASE KERNEL_DEBUG   BSD_DEBUG   FILESYS_DEBUG   SKYWALK_DEBUG   NETWORKING_DEBUG   IOKIT_DEBUG   LIBKERN_DEBUG      PERF_DBG_DEBUG   MACH_DEBUG   SCHED_DEBUG   VM_DEBUG   SECURITY_DEBUG   ]
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+index e647352..d0f90d3 100644
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -8531,10 +8531,10 @@ IOPMrootDomain::dispatchPowerEvent(
+ 					IOLog("STARLTE PM: system sleep enabled (sweetsleep=0x%x)\n", sweetsleep);
+ 				}
+ 			}
+-#elif defined(ARM64_BOARD_CONFIG_FRANKEL)
+-			/* the Pixel 10 has no way back from system sleep yet */
++#elif defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
++			/* neither the Pixel 10 nor the S7 has a way back from system sleep yet */
+ 			gSleepDisabledFlag = 1;
+-			IOLog("FRANKEL PM: system sleep disabled\n");
++			IOLog("SWEET PM: system sleep disabled\n");
+ #endif
+ 
+ 			if (lowBatteryCondition || thermalEmergencyState) {
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 45c1984..0f9829d 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -399,8 +399,8 @@ IOPlatformExpert::getGMTTimeOfDay(void)
+ {
+ #if defined(ARM64_BOARD_CONFIG_STARLTE)
+ 	return starlte_rtc_boot_time();
+-#elif defined(ARM64_BOARD_CONFIG_FRANKEL)
+-	/* the Pixel 10's own clock is not read yet: the time the image was made (sweetepoch=SECONDS), else 1970 as before */
++#elif defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
++	/* the Pixel 10's (and the S7's) own clock is not read yet: the time the image was made (sweetepoch=SECONDS), else 1970 as before */
+ 	uint64_t epoch = 0;
+ 	(void)PE_parse_boot_argn("sweetepoch", &epoch, sizeof(epoch));
+ 	return (long)epoch;
 diff --git a/iokit/Kernel/arm/HeroGPU.cpp b/iokit/Kernel/arm/HeroGPU.cpp
 new file mode 100644
 index 0000000..14846e9
@@ -6132,6 +6354,19 @@ index 1c70f48..39bb898 100644
  bool
  SweetPlatformExpert::start(IOService *provider)
  {
+diff --git a/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp b/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp
+index e350451..159a739 100644
+--- a/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp
++++ b/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp
+@@ -632,7 +632,7 @@ void IOHIDEventServiceUserClient::enqueueEventGated( IOHIDEvent * event)
+         _lastEventTime = mach_continuous_time();
+         _lastEventType = event->getType();
+         Boolean result = _queue->enqueueEvent(event);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+         /* is anyone reading? the first events and then every 100th, per client */
+         if (result && (_eventCount <= 5 || (_eventCount % 100) == 0)) {
+             IOLog("SWEET HID: queued event %u (type %d) for %s, %u dropped so far\n", (unsigned)_eventCount,
 diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 index 1b93016..9f12389 100644
 --- a/iokit/KernelConfigTables.cpp
@@ -6162,6 +6397,81 @@ index 20428a5..4fa3e1b 100644
  iokit/Kernel/arm/A5XELTEGPU.cpp                                 optional iokitcpp scion_generic_arm64
  iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp scion_generic_arm64
  iokit/Kernel/arm/DreamUSBMux.cpp                                 optional iokitcpp scion_generic_arm64
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index be0ab57..924b324 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -137,7 +137,7 @@ extern void set_bp_ret(void);
+ TUNABLE_DT_WRITEABLE(sched_hygiene_mode_t, interrupt_masked_debug_mode,
+     "machine-timeouts", "interrupt-masked-debug-mode",
+     "interrupt-masked-debug-mode",
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+     /* sweet: 500 us is Apple's own cores' budget; the A53 at low clock goes past it in ordinary scheduler scans */
+     SCHED_HYGIENE_MODE_OFF,
+ #else
+@@ -181,6 +181,9 @@ TUNABLE(uint32_t, arm_diag, "diag", 0);
+ #define BOARD_DEFAULT_BOOTARGS frankel_default_bootargs
+ #elif defined(STARLTE)
+ #define BOARD_DEFAULT_BOOTARGS starlte_default_bootargs
++#elif defined(HEROLTE)
++#include <arm/herolte_bootargs.h>          /* the Galaxy S7's own list */
++#define BOARD_DEFAULT_BOOTARGS herolte_default_bootargs
+ #endif
+ #if defined(STARLTE)
+ /*
+diff --git a/osfmk/arm/herolte_bootargs.h b/osfmk/arm/herolte_bootargs.h
+new file mode 100644
+index 0000000..a86ca22
+--- /dev/null
++++ b/osfmk/arm/herolte_bootargs.h
+@@ -0,0 +1,33 @@
++/*
++ * The Galaxy S7's built-in boot arguments: what iOS 27 needs of this layer on any board (as arm/frankel_bootargs.h, the Pixel
++ * 10's), and the S7's own display. Each is appended to the loader's line unless that line names it (arm_init.c). Included there
++ * only. The loader's line holds 607 bytes, and sweetinject= alone takes a third of it.
++ *
++ * Not here on purpose: rd=, ufsroot=, ufsrw=, rootrw= and extra_ram= (a root, leave to write it, and the RAM are the image's to
++ * name), and every argument of bsd/dev/herolte_stubs.c's list, which this board's kernel refuses.
++ */
++#ifndef _ARM_HEROLTE_BOOTARGS_H_
++#define _ARM_HEROLTE_BOOTARGS_H_
++
++#include <arm64/sweet_speed.h>
++
++/*
++ * sweetspeed=0x1350052f, a sum of osfmk/arm64/sweet_speed.h's bits: FP16 and PACGA because no core here has them (PACGA must give
++ * what the rewritten shared cache computes), BOOTLOG and PROCLOG for the first boots; the rest as on the Pixel. FB_CAV and
++ * FB_SEED_CLEAN are left out: the S7's present has not run with them.
++ */
++_Static_assert(0x1350052fu == (SWEET_SPEED_IORTC | SWEET_SPEED_FP16 | SWEET_SPEED_PACGA | SWEET_SPEED_BOOTLOG | SWEET_SPEED_PROCLOG |
++    SWEET_SPEED_NO_KQWL_LIMIT | SWEET_SPEED_FB_DEADLINE | SWEET_SPEED_PCLASS | SWEET_SPEED_AKS_NOPASSCODE |
++    SWEET_SPEED_PURGEABLE | SWEET_SPEED_SBX_EXT | SWEET_SPEED_SURFACE_LIMITS), "sweetspeed= below is not the sum of its names");
++
++static const char herolte_default_bootargs[] =
++    "debug=0xc keepsyms=1 cpus=8 "
++    "cs_enforcement_disable=1 cs_integrity_skip=1 ignition_level=1 launchd_unsecure_cache=1 persona_lax=1 wdt=-1 "
++    "sweetacl=1 sweetatpath=1 sweet_priv_ent=1 sweetmanifest=1 sweetsyscfg=1 sweetsurfdim=16777216 sweetspeed=0x1350052f "
++    "sweetmemscale=4 vm_compression_limit=98304 decmpfs_lz4=1 "
++    /* the screen: iOS draws the iPhone 11's 828x1792, HeroGPU scales it to the panel's 1440x2560 */
++    "sweetfb_native=1 sweetfb_scale=1 sweetfb_lw=828 sweetfb_lh=1792 sweetfb_gpu=1 a5fb_keep_on=1 a5fb_hz=60 "
++    /* the libraries of gpu/ios27 in the programs they are for: CoreAnimation over OpenGL ES, the wallpaper, the brightness */
++    "sweetinject=/usr/lib/s.dylib,backboardd,Preferences;/usr/lib/m.dylib,@bundle,-MobileSafari,-Photos,-com.apple.WebKit.WebContent,-IDSBlastDoorService;/usr/lib/b.dylib,backboardd";
++
++#endif /* _ARM_HEROLTE_BOOTARGS_H_ */
+diff --git a/osfmk/arm/preemption_disable.c b/osfmk/arm/preemption_disable.c
+index 0424a9a..cd3f48a 100644
+--- a/osfmk/arm/preemption_disable.c
++++ b/osfmk/arm/preemption_disable.c
+@@ -246,7 +246,7 @@ uint64_t _Atomic PERCPU_DATA_HACK_78750602(preemption_disable_max_mt);
+ 
+ MACHINE_TIMEOUT_DEV_WRITEABLE(sched_preemption_disable_threshold_mt, "sched-preemption",
+     DEFAULT_PREEMPTION_TIMEOUT, MACHINE_TIMEOUT_UNIT_TIMEBASE, kprintf_spam_mt_pred);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #undef DEFAULT_PREEMPTION_MODE
+ #define DEFAULT_PREEMPTION_MODE SCHED_HYGIENE_MODE_OFF  /* sweet: as interrupt_masked_debug_mode */
+ #endif
 diff --git a/osfmk/arm64/sweet_a64e.c b/osfmk/arm64/sweet_a64e.c
 index 0573d80..19b8e07 100644
 --- a/osfmk/arm64/sweet_a64e.c
@@ -6201,6 +6511,102 @@ index 0573d80..19b8e07 100644
  		set_saved_state_pc(ss, pc + 4);
  		sweet_a64e_counts[7]++;
  		return true;
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index e6b28f2..23077a1 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1263,7 +1263,7 @@ sweet_sample_task(const char *name, int pid, task_t task)
+ 	printf("SMP %s[%d] slide 0x%llx mh 0x%llx\n", name, pid, slide, task->mach_header_vm_address);
+ 
+ 	task_lock(task);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	/* Kernel side of each thread: where is it blocked? The saved kernel
+ 	 * registers of a thread that is not running sit at kstackptr; walk its
+ 	 * frame-pointer chain inside its own kernel stack only. */
+diff --git a/osfmk/kern/ipc_tt.c b/osfmk/kern/ipc_tt.c
+index af04ffc..f8e0f4e 100644
+--- a/osfmk/kern/ipc_tt.c
++++ b/osfmk/kern/ipc_tt.c
+@@ -125,7 +125,7 @@ extern boolean_t proc_is_simulated(const proc_t);
+ extern struct proc* current_proc(void);
+ 
+ /* bootarg to create lightweight corpse for thread identity lockdown */
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ /* every program counts as Apple's own here, the owner's applications too: osu!'s .NET runtime asks for its exceptions in the way
+  * open to everybody else on an iPhone and was killed for it, 23 December 2026 */
+ TUNABLE(bool, thid_should_crash, "thid_should_crash", false);
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+index e18e506..76e3591 100644
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -8676,7 +8676,7 @@ SENDING_NOTIFICATION__THIS_PROCESS_HAS_TOO_MANY_MACH_PORTS(task_t task, uint32_t
+ 	 * Only kernel_task and launchd may be allowed to
+ 	 * have really large ipc space.
+ 	 */
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (sweet_speed_flags() & SWEET_SPEED_PROCLOG) {
+ 		printf("SWEET RLIMIT: %s[%d] too many mach_ports: %u (soft %u hard %u)\n", procname, pid,
+ 		    (unsigned)current_size, (unsigned)soft_limit, (unsigned)hard_limit);
+@@ -8746,7 +8746,7 @@ SENDING_NOTIFICATION__THIS_PROCESS_HAS_TOO_MANY_KQWORKLOOPS(task_t task, int cur
+ 		procname = proc_name_address(get_bsdtask_info(task));
+ 	}
+ #endif
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (sweet_speed_flags() & SWEET_SPEED_PROCLOG) {
+ 		printf("SWEET RLIMIT: %s[%d] too many kqworkloops: %u (soft %u hard %u)\n", procname, pid,
+ 		    (unsigned)current_size, (unsigned)soft_limit, (unsigned)hard_limit);
+@@ -8822,7 +8822,7 @@ SENDING_NOTIFICATION__THIS_PROCESS_HAS_TOO_MANY_FILE_DESCRIPTORS(task_t task, in
+ 	 * Only kernel_task and launchd may be allowed to
+ 	 * have really large ipc space.
+ 	 */
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (sweet_speed_flags() & SWEET_SPEED_PROCLOG) {
+ 		printf("SWEET RLIMIT: %s[%d] too many file_descriptors: %u (soft %u hard %u)\n", procname, pid,
+ 		    (unsigned)current_size, (unsigned)soft_limit, (unsigned)hard_limit);
+diff --git a/osfmk/kern/timeout.c b/osfmk/kern/timeout.c
+index d134a0c..80324df 100644
+--- a/osfmk/kern/timeout.c
++++ b/osfmk/kern/timeout.c
+@@ -44,7 +44,7 @@ boolean_t kern_timeout_panic_initiated = false;
+ #endif
+ 
+ #if DEVELOPMENT || DEBUG
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #define SWEET_TIMEOUTS_FATAL 0
+ #else
+ #define SWEET_TIMEOUTS_FATAL 1
+diff --git a/osfmk/vm/vm_dyld_pager.c b/osfmk/vm/vm_dyld_pager.c
+index bd19188..adad35c 100644
+--- a/osfmk/vm/vm_dyld_pager.c
++++ b/osfmk/vm/vm_dyld_pager.c
+@@ -1305,7 +1305,7 @@ sweet_dyld_speculate(vm_page_t page)
+ {
+ 	static int enabled = -1;
+ 	if (enabled < 0) {
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		uint32_t value = 1;
+ #else
+ 		uint32_t value = 0;
+diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
+index e3119fb..46f156e 100644
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -1825,7 +1825,7 @@ static void
+ sweet_vm_log(void)
+ {
+ 	if (sweet_vmlog_secs < 0) {
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		int v = 60;
+ #else
+ 		int v = 0;
 diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
 index 21c707f..8e09728 100644
 --- a/osfmk/vm/vm_shared_region.c
@@ -6319,3 +6725,64 @@ index 21c707f..8e09728 100644
  
  #ifndef NO_NESTED_PMAP
  	/*
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+index 84056ac..a35f294 100644
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -495,7 +495,7 @@ sweet_sr_speculate(vm_page_t page)
+ {
+ 	static int enabled = -1;
+ 	if (enabled < 0) {
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		uint32_t value = 1;
+ #else
+ 		uint32_t value = 0;
+diff --git a/pexpert/arm/pe_bootargs.c b/pexpert/arm/pe_bootargs.c
+index c447d95..1196117 100644
+--- a/pexpert/arm/pe_bootargs.c
++++ b/pexpert/arm/pe_bootargs.c
+@@ -4,7 +4,7 @@
+ #include <pexpert/pexpert.h>
+ #include <pexpert/boot.h>
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ /* osfmk/arm/arm_init.c: the loader's line with the S9's built-in defaults after it (PE_BOOT_ARGS_LENGTH bytes). */
+ extern char starlte_boot_line[];
+ #endif
+@@ -13,7 +13,7 @@ char *
+ PE_boot_args(
+ 	void)
+ {
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (starlte_boot_line[0] != '\0') {
+ 		return starlte_boot_line;
+ 	}
+diff --git a/pexpert/pexpert/pexpert.h b/pexpert/pexpert/pexpert.h
+index ac46586..9e1343e 100644
+--- a/pexpert/pexpert/pexpert.h
++++ b/pexpert/pexpert/pexpert.h
+@@ -354,7 +354,7 @@ extern char * PE_boot_args(
+  * effective line, the loader's line with the S9's built-in defaults after it (osfmk/arm/arm_init.c), which is longer
+  * than the loader's BOOT_LINE_LENGTH; everywhere else it is boot_args' CommandLine.
+  */
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #define PE_BOOT_ARGS_LENGTH     2048
+ #else
+ #define PE_BOOT_ARGS_LENGTH     BOOT_LINE_LENGTH
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 24cb592..c910ca8 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -1635,7 +1635,7 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
+ 	}
+ 
+ done:
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_FRANKEL) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (error == ENOPOLICY) {
+ 		/* which MAC policy a new userland asks for that is not here (first of each name/op, 40 max) */
+ 		static struct { char n[16]; int c; } seen[40];
