@@ -52,7 +52,7 @@ kern_return_t IOConnectCallMethod(io_connect_t connection, uint32_t selector,
 
 #define EXPORT __attribute__((visibility("default")))
 
-enum { SEL_PARAM, SEL_CREATE, SEL_FREE, SEL_MAP, SEL_SUBMIT, SEL_LOG, SEL_SURFACE_BO, SEL_SYNC_BO };
+enum { SEL_PARAM, SEL_CREATE, SEL_FREE, SEL_MAP, SEL_SUBMIT, SEL_LOG, SEL_SURFACE_BO, SEL_SYNC_BO, SEL_HOST_BO };
 
 #define MAX_BOS 4096
 
@@ -709,6 +709,28 @@ herodrm_surface_import(uint32_t surface_id, struct herodrm_surface *info)
    }
    pthread_mutex_unlock(&lock);
    return r < 0 ? fail(ENOENT) : r;
+}
+
+/* The caller's own memory, whole 4 KiB pages it may write, as a BO (starbite-drm's call, for mali-metal). 0 on success. */
+EXPORT int
+starbite_drm_import_host(int fd, void *address, uint64_t size, uint32_t *handle)
+{
+   (void)fd;
+   int r = -1;
+   pthread_mutex_lock(&lock);
+   if (connect_gpu() == 0) {
+      uint64_t in[2] = {(uint64_t)(uintptr_t)address, size}, out[3] = {0};
+      uint32_t kr = call(SEL_HOST_BO, in, 2, out, 3);
+      if (kr == 0 && out[0] && out[0] <= MAX_BOS) {
+         bos[out[0]] = (struct hbo){ .va = out[1], .size = out[2], .cpu = in[0] };
+         *handle = (uint32_t)out[0];
+         r = 0;
+      } else {
+         DBG("HOST_BO %p, %llu bytes: 0x%x", address, (unsigned long long)size, kr);
+      }
+   }
+   pthread_mutex_unlock(&lock);
+   return r ? fail(EFAULT) : 0;
 }
 
 /* Make the GPU's writes into an imported surface visible to the CPU and the display. */

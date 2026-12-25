@@ -1,0 +1,258 @@
+--- a/src/panfrost/compiler/midgard/midgard_ra.c
++++ b/src/panfrost/compiler/midgard/midgard_ra.c
+@@ -852,6 +852,11 @@
+          unsigned src_size = nir_alu_type_get_type_size(ins->src_types[s]);
+          if (src_size == 16 && ins->src[s] < SSA_FIXED_MINIMUM)
+             min_bound[ins->src[s]] = MAX2(min_bound[ins->src[s]], 8);
++
++         /* (mdg_metal) and the place must suit the size it is read at, not only the one it was written at: a word at a
++          * word's address, a byte where a swizzle of two bits and a half says it (the first four of either half) */
++         if (ins->src[s] < ctx->temp_count && (src_size == 32 || src_size == 8))
++            min_alignment[ins->src[s]] = MAX2(min_alignment[ins->src[s]], src_size == 32 ? 2 : 3);
+       }
+ 
+       /* Everything after this concerns only the destination, not the
+@@ -906,6 +911,10 @@
+    }
+ 
+    for (unsigned i = 0; i < ctx->temp_count; ++i) {
++      /* (mdg_metal) a value wider than the bound its reader asks for could never be placed */
++      if (min_bound[i] && (found_class[i] > min_bound[i] || min_alignment[i] == 4))
++         min_bound[i] = 16;
++
+       lcra_set_alignment(l, i, min_alignment[i] ? min_alignment[i] : 2,
+                          min_bound[i] ? min_bound[i] : 16);
+       lcra_restrict_range(l, i, found_class[i]);
+--- a/src/panfrost/compiler/midgard/midgard_emit.c
++++ b/src/panfrost/compiler/midgard/midgard_emit.c
+@@ -630,8 +630,9 @@
+       unsigned y = x + 1;
+       unsigned z = x + 2;
+ 
+-      /* Check range, TODO: half-registers */
+-      assert(z < 4);
++      /* (mdg_metal) an offset of two numbers in .zw: there is no third to name */
++      assert(y < 4);
++      z = MIN2(z, 3);
+ 
+       unsigned offset_reg = SSA_REG_FROM_FIXED(ins->src[3]);
+       tex.offset = (1) |                   /* full */
+--- a/src/panfrost/compiler/midgard/midgard_compile.c
++++ b/src/panfrost/compiler/midgard/midgard_compile.c
+@@ -380,9 +380,205 @@
+    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+ }
+ 
++/*
++ * Metal on Midgard: Apple's shaders come with fused multiply-adds (no such instruction here: a product and a sum), read the
++ * fragment's position as a system value (here a special varying, as GL's gl_FragCoord) and ask for their subgroup (a thread is one
++ * of its own here).
++ */
++static bool
++mdg_metal_ffma(nir_builder *b, nir_alu_instr *alu, UNUSED void *data)
++{
++   if (alu->op == nir_op_ineg) {
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *x = nir_ssa_for_alu_src(b, alu, 0);
++      nir_def_replace(&alu->def, nir_isub(b, nir_imm_zero(b, x->num_components, x->bit_size), x));
++      return true;
++   }
++   if (alu->op == nir_op_extract_u8 || alu->op == nir_op_extract_i8 || alu->op == nir_op_extract_u16 || alu->op == nir_op_extract_i16) {
++      const bool word = alu->op == nir_op_extract_u16 || alu->op == nir_op_extract_i16;
++      const bool sign = alu->op == nir_op_extract_i8 || alu->op == nir_op_extract_i16;
++      const unsigned width = word ? 16 : 8;
++      if (alu->def.bit_size != 32)
++         return false;
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *x = nir_ssa_for_alu_src(b, alu, 0), *at = nir_imul_imm(b, nir_ssa_for_alu_src(b, alu, 1), width);
++      nir_def *up = nir_ishl(b, x, nir_isub(b, nir_imm_int(b, 32 - width), at)); /* the piece at the top, then down */
++      nir_def_replace(&alu->def, sign ? nir_ishr_imm(b, up, 32 - width) : nir_ushr_imm(b, up, 32 - width));
++      return true;
++   }
++   if (alu->op != nir_op_ffma && alu->op != nir_op_ffma_weak)
++      return false;
++
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def *s[3];
++   for (unsigned i = 0; i < 3; i++)
++      s[i] = nir_ssa_for_alu_src(b, alu, i);
++   nir_def_replace(&alu->def, nir_fadd(b, nir_fmul(b, s[0], s[1]), s[2]));
++   return true;
++}
++
++static bool
++mdg_metal_sysvals(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   const unsigned *slot = data;
++   nir_def *v;
++
++   b->cursor = nir_before_instr(&intr->instr);
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_frag_coord:
++   case nir_intrinsic_load_frag_coord_xy:
++   case nir_intrinsic_load_frag_coord_z:
++   case nir_intrinsic_load_frag_coord_w:
++   case nir_intrinsic_load_pixel_coord: {
++      nir_io_semantics sem = {.location = VARYING_SLOT_POS, .num_slots = 1};
++      v = nir_load_input(b, 4, 32, nir_imm_int(b, 0), .base = *slot, .component = 0, .dest_type = nir_type_float32, .io_semantics = sem);
++      if (intr->intrinsic == nir_intrinsic_load_frag_coord_xy)
++         v = nir_channels(b, v, 0x3);
++      else if (intr->intrinsic == nir_intrinsic_load_frag_coord_z)
++         v = nir_channel(b, v, 2);
++      else if (intr->intrinsic == nir_intrinsic_load_frag_coord_w)
++         v = nir_channel(b, v, 3);
++      else if (intr->intrinsic == nir_intrinsic_load_pixel_coord)
++         v = nir_u2uN(b, nir_f2u32(b, nir_channels(b, v, 0x3)), intr->def.bit_size);
++      b->shader->info.inputs_read |= VARYING_BIT_POS;
++      break;
++   }
++   case nir_intrinsic_load_subgroup_id:
++      v = nir_u2uN(b, nir_load_local_invocation_index(b), intr->def.bit_size);
++      break;
++   case nir_intrinsic_load_subgroup_invocation:
++      v = nir_imm_intN_t(b, 0, intr->def.bit_size);
++      break;
++   case nir_intrinsic_load_subgroup_size:
++      v = nir_imm_intN_t(b, 1, intr->def.bit_size);
++      break;
++   case nir_intrinsic_reduce:
++   case nir_intrinsic_inclusive_scan:
++   case nir_intrinsic_vote_any:
++   case nir_intrinsic_vote_all:
++   case nir_intrinsic_read_first_invocation:
++      v = intr->src[0].ssa;
++      break;
++   case nir_intrinsic_load_num_subgroups:
++      v = nir_u2uN(b, nir_imm_int(b, b->shader->info.workgroup_size[0] * b->shader->info.workgroup_size[1] *
++                                        b->shader->info.workgroup_size[2]), intr->def.bit_size);
++      break;
++   case nir_intrinsic_load_front_face: {
++      nir_io_semantics sem = {.location = VARYING_SLOT_FACE, .num_slots = 1};
++      v = nir_ine_imm(b, nir_load_input(b, 1, 32, nir_imm_int(b, 0), .base = *slot + 1, .component = 0, .dest_type = nir_type_uint32,
++                                        .io_semantics = sem), 0);
++      b->shader->info.inputs_read |= VARYING_BIT_FACE;
++      break;
++   }
++   /* discard here leaves the pixel's neighbours their derivatives, which is demote (GL's discard_is_demote) */
++   case nir_intrinsic_demote:
++      nir_terminate(b);
++      nir_instr_remove(&intr->instr);
++      return true;
++   case nir_intrinsic_demote_if:
++      nir_terminate_if(b, intr->src[0].ssa);
++      nir_instr_remove(&intr->instr);
++      return true;
++   default:
++      return false;
++   }
++   nir_def_replace(&intr->def, v);
++   return true;
++}
++
++static bool
++mdg_metal_next_slot(UNUSED nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   unsigned *slot = data;
++   if (intr->intrinsic == nir_intrinsic_load_input || intr->intrinsic == nir_intrinsic_load_interpolated_input)
++      *slot = MAX2(*slot, nir_intrinsic_base(intr) + nir_intrinsic_io_semantics(intr).num_slots);
++   return false;
++}
++
++/*
++ * Half floats are computed at 32 bits and kept at 16 only where memory, textures and varyings have them: the register allocator
++ * places 16-bit vectors so that some instructions cannot name them (offset_swizzle, mir_pack_swizzle), which without assertions is
++ * wrong code. MDG_HALF=1: as the shader says.
++ */
++static unsigned
++mdg_metal_half(const nir_instr *instr, UNUSED void *data)
++{
++   if (instr->type == nir_instr_type_phi)
++      return nir_instr_as_phi((nir_instr *)instr)->def.bit_size == 16 ? 32 : 0;
++   if (instr->type != nir_instr_type_alu)
++      return 0;
++   const nir_alu_instr *alu = nir_instr_as_alu(instr);
++   const nir_op_info *info = &nir_op_infos[alu->op];
++   if (nir_op_is_vec_or_mov(alu->op) || info->is_conversion || alu->op == nir_op_pack_half_2x16 || alu->op == nir_op_unpack_half_2x16 ||
++       alu->op == nir_op_pack_32_2x16 || alu->op == nir_op_unpack_32_2x16 || alu->op == nir_op_pack_32_2x16_split ||
++       alu->op == nir_op_unpack_32_2x16_split_x || alu->op == nir_op_unpack_32_2x16_split_y || alu->op == nir_op_fquantize2f16 ||
++       alu->op == nir_op_pack_64_4x16 || alu->op == nir_op_unpack_64_4x16)
++      return 0;
++   if (alu->def.bit_size == 16)
++      return 32;
++   for (unsigned i = 0; i < info->num_inputs; i++)
++      if (nir_src_bit_size(alu->src[i].src) == 16 && alu->def.bit_size == 1)
++         return 32;
++   return 0;
++}
++
++static bool
++mdg_metal_b2i8(nir_builder *b, nir_alu_instr *alu, UNUSED void *data)
++{
++   if (alu->op != nir_op_b2i8)
++      return false;
++   b->cursor = nir_before_instr(&alu->instr);
++   nir_def_replace(&alu->def, nir_u2u8(b, nir_u2u16(b, nir_b2i32(b, nir_ssa_for_alu_src(b, alu, 0)))));
++   return true;
++}
++
++/* the writeout takes 32-bit registers: a half4 colour came back as two halves a word (0x3c00 in the high bits) on the S7 */
++static bool
++mdg_metal_colour(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_store_output || nir_src_bit_size(intr->src[0]) != 16)
++      return false;
++   b->cursor = nir_before_instr(&intr->instr);
++   const nir_alu_type base = nir_alu_type_get_base_type(nir_intrinsic_src_type(intr));
++   nir_src_rewrite(&intr->src[0], nir_convert_to_bit_size(b, intr->src[0].ssa, base, 32));
++   nir_intrinsic_set_src_type(intr, base | 32);
++   return true;
++}
++
++static void
++mdg_metal_lower(nir_shader *nir)
++{
++   if (nir->info.stage == MESA_SHADER_FRAGMENT)
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, mdg_metal_colour, nir_metadata_control_flow, NULL);
++   if (!getenv("MDG_HALF"))
++      NIR_PASS(_, nir, nir_lower_bit_size, mdg_metal_half, NULL);
++   NIR_PASS(_, nir, nir_shader_alu_pass, mdg_metal_ffma, nir_metadata_control_flow, NULL);
++   if (nir->info.stage == MESA_SHADER_FRAGMENT || mesa_shader_stage_is_compute(nir->info.stage)) {
++      unsigned slot = 0;
++      if (nir->info.stage == MESA_SHADER_FRAGMENT)
++         nir_shader_intrinsics_pass(nir, mdg_metal_next_slot, nir_metadata_all, &slot);
++      bool progress = false;
++      NIR_PASS(progress, nir, nir_shader_intrinsics_pass, mdg_metal_sysvals, nir_metadata_control_flow, &slot);
++      if (progress && mesa_shader_stage_is_compute(nir->info.stage))
++         NIR_PASS(_, nir, nir_lower_compute_system_values, NULL);
++   }
++}
++
++/* no 8-bit comparison and no b2i8 here: made at 32 bits (after the last nir_opt_algebraic, which narrows them again) */
++static unsigned
++mdg_metal_widen(const nir_instr *instr, UNUSED void *data)
++{
++   if (instr->type != nir_instr_type_alu)
++      return 0;
++   const nir_alu_instr *alu = nir_instr_as_alu(instr);
++   return nir_op_infos[alu->op].output_type == nir_type_bool1 && nir_op_infos[alu->op].num_inputs == 2 &&
++          nir_src_bit_size(alu->src[0].src) == 8 ? 32 : 0;
++}
++
+ void
+ midgard_postprocess_nir(nir_shader *nir, UNUSED uint64_t gpu_id)
+ {
++   mdg_metal_lower(nir);
+    midgard_lower_texture_nir(nir, gpu_id);
+ 
+    if (nir->info.stage == MESA_SHADER_VERTEX) {
+@@ -500,6 +696,10 @@
+    NIR_PASS(progress, nir, nir_opt_algebraic_late);
+    NIR_PASS(progress, nir, nir_opt_algebraic_distribute_src_mods);
+ 
++   NIR_PASS(progress, nir, nir_shader_alu_pass, mdg_metal_ffma, nir_metadata_control_flow, NULL);
++   NIR_PASS(progress, nir, nir_lower_bit_size, mdg_metal_widen, NULL);
++   NIR_PASS(progress, nir, nir_shader_alu_pass, mdg_metal_b2i8, nir_metadata_control_flow, NULL);
++
+    /* We implement booleans as 32-bit 0/~0 */
+    NIR_PASS(progress, nir, nir_lower_bool_to_int32);
+ 
