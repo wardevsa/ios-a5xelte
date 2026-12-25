@@ -55,6 +55,23 @@ edit('eagl.c', [
      '\t\tshared_picture_fresh(e, image);\n\t}\n'
      '\tif (texture != 0 && e->image_count != 0 && (image = image_of(e, texture)) != NULL && !image->shared &&\n'),
 ])
+# CoreAnimation has fragment shaders that end in "gl_FragData[0] = s0;" with no s0: the picture as it is (seen on iOS 26 and 27)
+edit_s0 = [
+    ('\tif (fragment) {\n\t\tfetch = strstr(text, "gl_LastFragData") != NULL;\n',
+     '\t/* (S7) "= s0;" with no s0: what was read already (t0), or texture 0 where texcoord0_0 says */\n'
+     '\tif (fragment && declared == NULL && strstr(text, "= s0;") != NULL && strstr(text, "vec4 s0") == NULL &&\n'
+     '\t    strstr(text, "texcoord0_0") != NULL && (declared = malloc(strlen(text) + 160)) != NULL) {\n'
+     '\t\tsnprintf(declared, strlen(text) + 160, "%s%s%s", strstr(text, "vec4 t0 =") != NULL ? "#define s0 t0\\n" :\n'
+     '\t\t    "#define s0 texture(texture0, texcoord0_0)\\n", strstr(text, "sampler2D texture0") != NULL ||\n'
+     '\t\t    strstr(text, "vec4 t0 =") != NULL ? "" : "uniform lowp sampler2D texture0;\\n", text);\n'
+     '\t\tparts[3] = declared;\n\t}\n'
+     '\tif (fragment) {\n\t\tfetch = strstr(text, "gl_LastFragData") != NULL;\n'),
+]
+t = (out / 'eagl.c').read_text()
+for old, new in edit_s0:
+    assert t.count(old) == 1, ('s0', t.count(old))
+    t = t.replace(old, new)
+(out / 'eagl.c').write_text(t)
 edit('hakios.gl.h', [
     ('int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface);\n',
      'int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface);\n\n'

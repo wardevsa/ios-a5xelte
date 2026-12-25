@@ -1880,10 +1880,10 @@ index f91612f..f1f13b2 100644
  #endif /* ARM64_BOARD_CONFIG_HEROLTE */
 diff --git a/bsd/dev/herolte_drop.c b/bsd/dev/herolte_drop.c
 new file mode 100644
-index 0000000..35d40ee
+index 0000000..6307e8c
 --- /dev/null
 +++ b/bsd/dev/herolte_drop.c
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,320 @@
 +/*
 + * HEROLTE drop zone: files for the iOS root written from TWRP, without
 + * rebuilding the root image (the S7 has no network to copy them over).
@@ -2088,6 +2088,9 @@ index 0000000..35d40ee
 +
 +static void hdrop_install(void);
 +
++/* every file of the package is on the volume (kern_exec.c: the libraries among them can be inserted) */
++_Atomic bool herolte_drop_settled = false;
++
 +/*
 + * The root volume is still read-only when launchd starts (it remounts it
 + * read-write itself; 0240 failed with EROFS), so a thread waits for that
@@ -2143,8 +2146,20 @@ index 0000000..35d40ee
 +	unsigned files = 0, failed = 0;
 +	char path[HDROP_MAX_PATH + 1];
 +	(void)hdrop_mkdir("/private/var/herolte", 0755, ctx);
++	{
++		vnode_t dvp = NULLVP;
++		if (vnode_lookup("/private/var/herolte", 0, &dvp, ctx) == 0) {
++			struct vnode_attr va;
++			VATTR_INIT(&va);
++			VATTR_SET(&va, va_mode, 0755);
++			int merr = vnode_setattr(dvp, &va, ctx);
++			printf("HEROLTE DROP: /private/var/herolte mode 0755: %d\n", merr);
++			vnode_put(dvp);
++		}
++	}
 +	if (hdrop_installed_id(ctx) == h.id) {
 +		printf("HEROLTE DROP: package %llu already installed\n", h.id);
++		__c11_atomic_store(&herolte_drop_settled, true, __ATOMIC_RELEASE);
 +		goto out;
 +	}
 +	for (uint32_t i = 0; i < h.count; i++) {
@@ -2183,13 +2198,14 @@ index 0000000..35d40ee
 +	printf("HEROLTE DROP: package %llu: %u entries written, %u failed\n", h.id, files, failed);
 +	if (failed == 0) {
 +		hdrop_set_installed_id(h.id, ctx);
++		__c11_atomic_store(&herolte_drop_settled, true, __ATOMIC_RELEASE);
 +	}
 +out:
 +	kfree_data(r.buf, HDROP_CHUNK);
 +}
 +#endif /* ARM64_BOARD_CONFIG_HEROLTE */
 diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
-index 9da542f..99b7baa 100644
+index 9da542f..dabab5b 100644
 --- a/bsd/dev/herolte_gpu.c
 +++ b/bsd/dev/herolte_gpu.c
 @@ -11,20 +11,32 @@
@@ -3934,7 +3950,7 @@ index 9da542f..99b7baa 100644
  	if (mode >= 2) {
  		hg_pmic_dump();
  	}
-@@ -1370,12 +2847,1123 @@ hg_thread(void *arg, __unused wait_result_t wr)
+@@ -1370,12 +2847,1204 @@ hg_thread(void *arg, __unused wait_result_t wr)
  	}
  }
  
@@ -5020,6 +5036,84 @@ index 9da542f..99b7baa 100644
 +	herolte_wifi_firmware(cfg);
 +}
 +
++/*
++ * (iOS 27) starlte_amp.c gives mode 3 at boot, before SpringBoard and backboardd exist: looked for again every 2 s, as the S8+'s
++ * dream_slow_thread does. And every 30 s the programs that used the most processor since the last line (herotop=0: not).
++ */
++#include <sys/proc_info.h>
++#include <sys/proc_internal.h>
++#include <sys/bsdtask_info.h>
++#define HTOP_MAX 700
++static struct { pid_t pid; uint64_t used; } htop_was[HTOP_MAX], htop_now[HTOP_MAX];
++static struct { char name[MAXCOMLEN + 1]; pid_t pid; uint64_t used; } htop_top[10];
++static unsigned htop_nwas, htop_nnow;
++
++static int
++htop_one(proc_t p, __unused void *arg)
++{
++	struct proc_taskinfo_internal ti;
++	task_t task = proc_task(p);
++	pid_t pid = proc_pid(p);
++
++	if (task == TASK_NULL || htop_nnow >= HTOP_MAX) {
++		return PROC_RETURNED;
++	}
++	bzero(&ti, sizeof(ti));
++	fill_taskprocinfo(task, &ti);
++	uint64_t used = ti.pti_total_user + ti.pti_total_system, since = used;
++	for (unsigned i = 0; i < htop_nwas; i++) {
++		if (htop_was[i].pid == pid) {
++			since = used > htop_was[i].used ? used - htop_was[i].used : 0;
++			break;
++		}
++	}
++	htop_now[htop_nnow].pid = pid;
++	htop_now[htop_nnow++].used = used;
++	for (unsigned i = 0; i < 10; i++) {
++		if (since > htop_top[i].used) {
++			for (unsigned k = 9; k > i; k--) {
++				htop_top[k] = htop_top[k - 1];
++			}
++			strlcpy(htop_top[i].name, proc_best_name(p), sizeof(htop_top[i].name));
++			htop_top[i].pid = pid;
++			htop_top[i].used = since;
++			break;
++		}
++	}
++	return PROC_RETURNED;
++}
++
++static void
++hg_amp_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	extern void starlte_amp_ui_again(void);
++	static int chan;
++	uint32_t top = 1;
++	uint64_t last = mach_absolute_time();
++
++	PE_parse_boot_argn("herotop", &top, sizeof(top));
++	for (unsigned tick = 1;; tick++) {
++		(void)tsleep(&chan, PZERO, "heroamp", 2 * hz);
++		starlte_amp_ui_again();
++		if (top == 0 || tick % 15 != 0) {
++			continue;
++		}
++		uint64_t now = mach_absolute_time(), span = now - last;
++		last = now;
++		htop_nnow = 0;
++		bzero(htop_top, sizeof(htop_top));
++		proc_iterate(PROC_ALLPROCLIST, htop_one, NULL, NULL, NULL);
++		memcpy(htop_was, htop_now, sizeof(htop_was));
++		htop_nwas = htop_nnow;
++		char line[480];
++		int n = snprintf(line, sizeof(line), "HEROLTE TOP: %u programs, %% of one core:", htop_nnow);
++		for (unsigned i = 0; i < 10 && htop_top[i].used != 0 && span != 0 && n < (int)sizeof(line) - 48; i++) {
++			n += snprintf(line + n, sizeof(line) - (size_t)n, " %s[%d] %llu", htop_top[i].name, htop_top[i].pid, htop_top[i].used * 100 / span);
++		}
++		printf("%s\n", line);
++	}
++}
++
  void
  herolte_gpu_probe(void)
  {
@@ -5037,6 +5131,9 @@ index 9da542f..99b7baa 100644
 +		thread_deallocate(thread);
 +	}
 +	if (kernel_thread_start(hg_bus_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++	if (kernel_thread_start(hg_amp_thread, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	}
 +	if (PE_parse_boot_argn("herotwrp", &twrp, sizeof(twrp)) && twrp > 0 &&
@@ -5118,10 +5215,10 @@ index c822fe6..c6affe8 100644
   * the last 128 KiB of that file line by line into the console (and so the
 diff --git a/bsd/dev/herolte_stubs.c b/bsd/dev/herolte_stubs.c
 new file mode 100644
-index 0000000..8266cf9
+index 0000000..db5a149
 --- /dev/null
 +++ b/bsd/dev/herolte_stubs.c
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,119 @@
 +/*
 + * The Galaxy S7 (HEROLTE, Exynos 8890): the S9's layer is built for this board too, and some of its files that are
 + * compiled for every generic board call into drivers of the S9's or the S8's own hardware. Each of those entry points is
@@ -5196,8 +5293,6 @@ index 0000000..8266cf9
 +bool starlte_gic_spi_is_pending(uint32_t intid) { (void)intid; return false; }
 +void starlte_hwdog_sleep_feed(void) { }
 +uint64_t starlte_hwdog_sleep_feeds(void) { return 0; }
-+bool starlte_amp_set(uint32_t mode);
-+bool starlte_amp_set(uint32_t mode) { (void)mode; return false; }
 +
 +/* the S8+'s note on the flash before a chip's first start (starlte_overlay.c): never "go on" here */
 +bool dream_try_begin(const char *what);
@@ -5378,10 +5473,51 @@ index 819a8bd..843a1a3 100644
  
  	load_init_program(p);
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-index 9405fbc..3980b16 100644
+index 9405fbc..2e1514a 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -5533,7 +5533,7 @@ bad:
+@@ -3198,7 +3198,12 @@ exec_validate_spawnattr_policy(int psa_apptype)
+ 	return 0;
+ }
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
++#if defined(ARM64_BOARD_CONFIG_HEROLTE) && !defined(ARM64_BOARD_CONFIG_STARLTE)
++#define SWEET_SLOW_BOARD 1      /* the Galaxy S7: as the S8+ below */
++#else
++#define SWEET_SLOW_BOARD 0
++#endif
+ /*
+  * The Galaxy S8+: jobs nobody looks at while they run (indexing, statistics, suggestions, sync, a widget's timeline). An
+  * iPhone's scheduler has fast cores enough for them beside the interface; here they took up to six of the eight for the first
+@@ -3222,7 +3227,7 @@ dream_background_proc(const char *name)
+ 	if (on < 0) {
+ 		uint32_t v = 1;
+ 		(void)PE_parse_boot_argn("sweetbgclamp", &v, sizeof(v));
+-		on = v != 0 && hakios_dream;
++		on = v != 0 && (SWEET_SLOW_BOARD || hakios_dream);
+ 	}
+ 	if (!on || n == 0) {
+ 		return false;
+@@ -3308,7 +3313,7 @@ exec_handle_spawnattr_policy(proc_t p, thread_t thread, int psa_apptype, uint64_
+ 	if (psa_darwin_role != PRIO_DARWIN_ROLE_DEFAULT) {
+ 		proc_darwin_role_to_task_role(psa_darwin_role, &role);
+ 	}
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (qos_clamp == THREAD_QOS_UNSPECIFIED && dream_background_proc(p->p_name)) {
+ 		qos_clamp = THREAD_QOS_UTILITY;
+ 	}
+@@ -3322,7 +3327,7 @@ exec_handle_spawnattr_policy(proc_t p, thread_t thread, int psa_apptype, uint64_
+ 		 */
+ 		extern bool hakios_dream;
+ 		uint32_t cap = 2;
+-		if (hakios_dream && strncmp(p->p_name, "BackgroundShortcutRunner", 2 * MAXCOMLEN) == 0) {
++		if ((SWEET_SLOW_BOARD || hakios_dream) && strncmp(p->p_name, "BackgroundShortcutRunner", 2 * MAXCOMLEN) == 0) {
+ 			(void)PE_parse_boot_argn("sweetcap", &cap, sizeof(cap));
+ 			if (cap != 0 && cap < 100) {
+ 				(void)proc_set_task_ruse_cpu(proc_task(p), TASK_POLICY_RESOURCE_ATTRIBUTE_THROTTLE, (uint8_t)cap, 0, 0, 1);
+@@ -5533,7 +5538,7 @@ bad:
  		}
  
  #if CONFIG_PROC_RESOURCE_LIMITS
@@ -5390,6 +5526,80 @@ index 9405fbc..3980b16 100644
  		/*
  		 * boot-arg sweetspeed&32 logs launchd's spawn resource limits; sweetspeed&256 drops the kqworkloop limits (their
  		 * hard-limit notification has no receiver here, so the "fatal port" kills the daemon at once from its own
+@@ -7140,6 +7145,10 @@ sweet_compat_append_rules(struct image_params *imgp, const char *name,
+ 	}
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++extern _Atomic bool herolte_drop_settled;       /* bsd/dev/herolte_drop.c: the drop zone's files are all there */
++#endif
++
+ static bool
+ sweet_exec_inject_env(struct image_params *imgp, char *env, size_t size)
+ {
+@@ -7198,6 +7207,24 @@ sweet_exec_inject_env(struct image_params *imgp, char *env, size_t size)
+ 				matched = true;
+ 			}
+ 		}
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++		/* a library of the drop zone that is not there (yet) would stop the program: the root's own of that name then */
++		char own[128];
++		static const char dropped[] = "/private/var/herolte/lib/";
++		size_t dlen = sizeof(dropped) - 1;
++		if (matched && !denied && liblen > dlen && liblen < sizeof(own) && strncmp(library, dropped, dlen) == 0) {
++			memcpy(own, library, liblen);
++			own[liblen] = 0;
++			if (!os_atomic_load(&herolte_drop_settled, acquire) || !sweet_compat_file_exists(imgp, own)) {
++				strlcpy(own, "/usr/lib/", sizeof(own));
++				size_t base = strlen(own);
++				memcpy(own + base, library + dlen, liblen - dlen);
++				own[base + liblen - dlen] = 0;
++			}
++			library = own;
++			liblen = strlen(own);
++		}
++#endif
+ 		if (matched && !denied && liblen != 0 && used + 1 + liblen < size) {
+ 			if (any) {
+ 				env[used++] = ':';
+@@ -7959,7 +7986,7 @@ bad:
+ 	return error;
+ }
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #include <sys/sweet_board.h>
+ /*
+  * The Galaxy S8+ under iOS 27: app extensions that only cost time while there is no GPU, no sound and little memory. The
+@@ -7978,7 +8005,7 @@ sweet_exec_lean(struct image_params *imgp)
+ 	bool no;
+ 
+ 	if (on < 0) {
+-		int v = sweet_board_exynos8895() ? 1 : 0;
++		int v = sweet_board_exynos8895() || SWEET_SLOW_BOARD ? 1 : 0;
+ 		(void)PE_parse_boot_argn("sweetlean", &v, sizeof(v));
+ 		on = v;
+ 	}
+@@ -7997,6 +8024,10 @@ sweet_exec_lean(struct image_params *imgp)
+ 	 * them to; only two that end themselves at every start, seventeen times in five minutes, are left out.
+ 	 */
+ 	no = strcmp(name, "KonaSynthesizer") == 0 || strcmp(name, "fileindexerd") == 0;
++	if (SWEET_SLOW_BOARD) {
++		/* the S7 has no sound yet: the speech synthesizers never check in and are started again and again */
++		no = no || strcmp(name, "SiriAUSP") == 0 || strcmp(name, "MauiAUSP") == 0 || strcmp(name, "MacinTalkAUSP") == 0;
++	}
+ 	(void)len;
+ 	if (no && told < 40) {
+ 		told++;
+@@ -8035,7 +8066,7 @@ exec_check_permissions(struct image_params *imgp)
+ 	if (!vnode_isreg(vp)) {
+ 		return EACCES;
+ 	}
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	if (sweet_exec_lean(imgp)) {
+ 		return EACCES;
+ 	}
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 index ec6a31e..b8cc999 100644
 --- a/bsd/kern/kern_exit.c
@@ -6422,10 +6632,10 @@ index be0ab57..924b324 100644
  /*
 diff --git a/osfmk/arm/herolte_bootargs.h b/osfmk/arm/herolte_bootargs.h
 new file mode 100644
-index 0000000..a86ca22
+index 0000000..53bfc32
 --- /dev/null
 +++ b/osfmk/arm/herolte_bootargs.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,39 @@
 +/*
 + * The Galaxy S7's built-in boot arguments: what iOS 27 needs of this layer on any board (as arm/frankel_bootargs.h, the Pixel
 + * 10's), and the S7's own display. Each is appended to the loader's line unless that line names it (arm_init.c). Included there
@@ -6453,12 +6663,31 @@ index 0000000..a86ca22
 +    "cs_enforcement_disable=1 cs_integrity_skip=1 ignition_level=1 launchd_unsecure_cache=1 persona_lax=1 wdt=-1 "
 +    "sweetacl=1 sweetatpath=1 sweet_priv_ent=1 sweetmanifest=1 sweetsyscfg=1 sweetsurfdim=16777216 sweetspeed=0x1350052f "
 +    "sweetmemscale=4 vm_compression_limit=98304 decmpfs_lz4=1 "
-+    /* the screen: iOS draws the iPhone 11's 828x1792, HeroGPU scales it to the panel's 1440x2560 */
-+    "sweetfb_native=1 sweetfb_scale=1 sweetfb_lw=828 sweetfb_lh=1792 sweetfb_gpu=1 a5fb_keep_on=1 a5fb_hz=60 "
-+    /* the libraries of gpu/ios27 in the programs they are for: CoreAnimation over OpenGL ES, the wallpaper, the brightness */
-+    "sweetinject=/usr/lib/s.dylib,backboardd,Preferences;/usr/lib/m.dylib,@bundle,-MobileSafari,-Photos,-com.apple.WebKit.WebContent,-IDSBlastDoorService;/usr/lib/b.dylib,backboardd";
++    /* the interface wholly on the Mongoose cores, the rest by its QoS (osfmk/arm64/starlte_amp.c); library pages not dropped early: a
++     * program outside the cache was found with a pointer of its __got gone (backboardd, 25 December 2026) */
++    "amp=3 sweet_sr_spec=0 "
++    /* the rates the S7 runs at every day: without them the bootloader's 728 and 260 MHz */
++    "herocpu_mhz=1976 herogpu_mhz=650 "
++    /* the screen: iOS draws an iPhone SE's 750x1334 with its home button, the panel's own 16:9; HeroGPU scales it to 1440x2560 */
++    "sweetfb_native=1 sweetfb_scale=1 sweetfb_lw=750 sweetfb_lh=1334 sweetfb_gpu=1 a5fb_keep_on=1 a5fb_hz=60 "
++    /* the libraries of gpu/ios27, which the drop zone puts there (bsd/dev/herolte_drop.c), in the programs they are for: CoreAnimation over OpenGL ES, the wallpaper, the brightness */
++    "sweetinject=/private/var/herolte/lib/s.dylib,backboardd,Preferences;/private/var/herolte/lib/m.dylib,@bundle,-MobileSafari,-Photos,-com.apple.WebKit.WebContent,-IDSBlastDoorService;/private/var/herolte/lib/b.dylib,backboardd "
++    "sbprof=0 sbshot=0";
 +
 +#endif /* _ARM_HEROLTE_BOOTARGS_H_ */
+diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
+index de6df0a..036a43f 100644
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -635,7 +635,7 @@ machine_thread_group_deinit(struct thread_group *tg)
+ void
+ machine_thread_group_flags_update(struct thread_group *tg, uint32_t flags)
+ {
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	starlte_amp_tg_flags(tg, flags);
+ #endif
+ 	if (sched_perfcontrol_thread_group_flags_update == sched_perfcontrol_thread_group_default) {
 diff --git a/osfmk/arm/preemption_disable.c b/osfmk/arm/preemption_disable.c
 index 0424a9a..cd3f48a 100644
 --- a/osfmk/arm/preemption_disable.c
@@ -6472,6 +6701,56 @@ index 0424a9a..cd3f48a 100644
  #undef DEFAULT_PREEMPTION_MODE
  #define DEFAULT_PREEMPTION_MODE SCHED_HYGIENE_MODE_OFF  /* sweet: as interrupt_masked_debug_mode */
  #endif
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index b639cd6..a52eccc 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -786,7 +786,7 @@ void
+ ml_cpu_init_completed(void)
+ {
+ 	sched_cpu_init_completed();
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 	starlte_amp_init();     /* which QoS prefers which cluster (osfmk/arm64/starlte_amp.c) */
+ #endif
+ }
+@@ -1283,8 +1283,9 @@ ml_parse_cpu_topology(void)
+ 		} else if (cluster_type == 'P') {
+ 			cpu->cluster_type = CLUSTER_TYPE_P;
+ 		}
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ 		/*
++		 * (the S7 the same: A53s 0-3, Mongoose M1s 4-7)
+ 		 * The Galaxy S9: logical 0-3 are the Cortex-A55s, 4-7 the Mongoose M3s (SweetCPU.cpp checks their MPIDRs in
+ 		 * that order), whatever the device tree says: the A55s the efficiency cluster, the M3s the performance one.
+ 		 */
+diff --git a/osfmk/arm64/starlte_amp.c b/osfmk/arm64/starlte_amp.c
+index 17399aa..8d523c6 100644
+--- a/osfmk/arm64/starlte_amp.c
++++ b/osfmk/arm64/starlte_amp.c
+@@ -32,7 +32,7 @@
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #include <kern/sched.h>
+ #if !CONFIG_SCHED_EDGE
+ #error "STARLTE is built for the Edge scheduler (board_config.h: __ARM_AMP__)"
+diff --git a/osfmk/arm64/starlte_amp.h b/osfmk/arm64/starlte_amp.h
+index 6559b2b..b681a5c 100644
+--- a/osfmk/arm64/starlte_amp.h
++++ b/osfmk/arm64/starlte_amp.h
+@@ -8,7 +8,7 @@
+ 
+ #include <pexpert/arm64/board_config.h>
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) && !defined(__ASSEMBLER__)
++#if (defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)) && !defined(__ASSEMBLER__)
+ #include <stdint.h>
+ #include <stdbool.h>
+ 
 diff --git a/osfmk/arm64/sweet_a64e.c b/osfmk/arm64/sweet_a64e.c
 index 0573d80..19b8e07 100644
 --- a/osfmk/arm64/sweet_a64e.c
@@ -6537,6 +6816,28 @@ index af04ffc..f8e0f4e 100644
  /* every program counts as Apple's own here, the owner's applications too: osu!'s .NET runtime asks for its exceptions in the way
   * open to everybody else on an iPhone and was killed for it, 23 December 2026 */
  TUNABLE(bool, thid_should_crash, "thid_should_crash", false);
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 098fc1c..1e40339 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -57,7 +57,7 @@
+ 
+ #if CONFIG_SCHED_EDGE
+ #include <kern/sched_amp_common.h>
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #include <arm64/starlte_amp.h>
+ #endif
+ #endif /* CONFIG_SCHED_EDGE */
+@@ -1404,7 +1404,7 @@ sched_clutch_bucket_group_init(
+ 
+ 	os_atomic_store(&clutch_bucket_group->scbg_timeshare_tick, 0, relaxed);
+ 	os_atomic_store(&clutch_bucket_group->scbg_pri_shift, INT8_MAX, relaxed);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE) && CONFIG_SCHED_EDGE
++#if (defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)) && CONFIG_SCHED_EDGE
+ 	/* the Galaxy S9 has no performance controller: its QoS policy places new thread groups (osfmk/arm64/starlte_amp.c) */
+ 	os_atomic_store(&clutch_bucket_group->scbg_preferred_pset, starlte_amp_home_pset(bucket, sched_boot_pset->pset_id), relaxed);
+ #else
 diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
 index e18e506..76e3591 100644
 --- a/osfmk/kern/task.c
@@ -6568,6 +6869,32 @@ index e18e506..76e3591 100644
  	if (sweet_speed_flags() & SWEET_SPEED_PROCLOG) {
  		printf("SWEET RLIMIT: %s[%d] too many file_descriptors: %u (soft %u hard %u)\n", procname, pid,
  		    (unsigned)current_size, (unsigned)soft_limit, (unsigned)hard_limit);
+diff --git a/osfmk/kern/thread_group.c b/osfmk/kern/thread_group.c
+index e9d01f5..799d46a 100644
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -1369,7 +1369,7 @@ thread_group_iterate_stackshot(thread_group_iterate_fn_t callout, void *arg)
+ 	return KERN_SUCCESS;
+ }
+ 
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ /* every thread group alive, tg_lock held (osfmk/arm64/starlte_amp.c gives each its QoS placement) */
+ void
+ thread_group_foreach(thread_group_iterate_fn_t callout, void *arg)
+diff --git a/osfmk/kern/thread_group.h b/osfmk/kern/thread_group.h
+index fd60f13..595ad5f 100644
+--- a/osfmk/kern/thread_group.h
++++ b/osfmk/kern/thread_group.h
+@@ -150,7 +150,7 @@ cluster_type_t  thread_group_recommendation(struct thread_group *tg);
+ 
+ typedef         void (*thread_group_iterate_fn_t)(void*, int, struct thread_group *);
+ kern_return_t   thread_group_iterate_stackshot(thread_group_iterate_fn_t callout, void *arg);
+-#if defined(ARM64_BOARD_CONFIG_STARLTE)
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
+ void            thread_group_foreach(thread_group_iterate_fn_t callout, void *arg);
+ #endif
+ void            thread_group_update_recommendation(struct thread_group *tg, cluster_type_t new_recommendation);
 diff --git a/osfmk/kern/timeout.c b/osfmk/kern/timeout.c
 index d134a0c..80324df 100644
 --- a/osfmk/kern/timeout.c
@@ -6760,6 +7087,21 @@ index c447d95..1196117 100644
  	if (starlte_boot_line[0] != '\0') {
  		return starlte_boot_line;
  	}
+diff --git a/pexpert/pexpert/arm64/board_config.h b/pexpert/pexpert/arm64/board_config.h
+index d06f96c..735d1e2 100644
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -321,8 +321,8 @@
+ 
+ #define MAX_L2_CLINE                   6
+ #define MAX_CPUS                       8
+-#ifdef ARM64_BOARD_CONFIG_STARLTE
+-/* the Galaxy S9: the A55s and the M3s, two clusters for the Edge scheduler (osfmk/arm64/starlte_amp.c) */
++#if defined(ARM64_BOARD_CONFIG_STARLTE) || defined(ARM64_BOARD_CONFIG_HEROLTE)
++/* the Galaxy S9: the A55s and the M3s, two clusters for the Edge scheduler (osfmk/arm64/starlte_amp.c); the S7: the A53s and the M1s */
+ #define MAX_CPU_CLUSTERS               2
+ #define __ARM_AMP__                    1
+ #else
 diff --git a/pexpert/pexpert/pexpert.h b/pexpert/pexpert/pexpert.h
 index ac46586..9e1343e 100644
 --- a/pexpert/pexpert/pexpert.h
