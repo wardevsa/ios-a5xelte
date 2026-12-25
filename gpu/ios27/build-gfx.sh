@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# build-gfx.sh SCION_CHECKOUT WORK OUT : the graphics userland of the S7's iOS 27.2.1 (24B156) root, laid out as the root has it:
+#   usr/local/starbite/lib/{libOSMesa.8,libglapi.0,libdrm.2}.dylib  Mesa's Panfrost over HeroGPU (gpu/mesa/build-mesa.sh)
+#   usr/local/starbite/lib/libsbgl.dylib   Scion's EAGL bridge with eagl-s7.py's edits, over gl_hero.c
+#   usr/lib/sbca.dylib, s.dylib            Scion's CoreAnimation hook with the 24B156 table (s.dylib: the kernel's built-in name)
+#   usr/lib/{sbmtlc,m,b}.dylib             Scion's wallpaper stand-in and brightness slider
+# Our source and Scion's only; the iPhoneOS SDK is linked against, nothing of Apple's is copied.
+set -euo pipefail
+S=$(cd "$1" && pwd); W=$(mkdir -p "$2" && cd "$2" && pwd); O=$(mkdir -p "$3" && cd "$3" && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd); G=$HERE/..
+L=/usr/local/starbite/lib; D=$O$L; BUILD=24B156
+mkdir -p "$D" "$O/usr/lib" "$W/gen"
+AIR=0 bash "$G/mesa/build-mesa.sh" "$W/mesa" "$W/mesa-out"
+cp "$W"/mesa-out/lib/{libOSMesa.8,libdrm.2}.dylib "$D/"
+[ ! -f "$W/mesa-out/lib/libglapi.0.dylib" ] || cp "$W/mesa-out/lib/libglapi.0.dylib" "$D/"
+for f in "$D"/*.dylib; do                       # absolute names: backboardd has no rpath for them
+	install_name_tool -id "$L/$(basename "$f")" "$f"
+	for d in $(otool -L "$f" | awk 'NR > 1 && $1 ~ /^@rpath\// { print $1 }'); do
+		install_name_tool -change "$d" "$L/$(basename "$d")" "$f"
+	done
+done
+M=$W/mesa/mesa; H=$S/tools/ios27/ca-gpu/hakios
+CC="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -Wall"
+nm -gU "$D/libOSMesa.8.dylib" | awk '$3 ~ /^_gl/ { print substr($3, 2) }' > "$W/gen/exported-gl.txt"
+test "$(wc -l < "$W/gen/exported-gl.txt")" -gt 300
+python3 "$HERE/eagl-s7.py" "$H" "$W/gen"
+python3 "$H/mkeagl.py" "$H/eagl_slots.txt" "$M/src/mapi/glapi/registry/gl.xml" "$W/gen/exported-gl.txt" "$W/gen/eagl.c" > "$W/gen/eagl_gen.h"
+$CC -Wno-frame-address -Wno-unused-but-set-variable -dynamiclib -install_name $L/libsbgl.dylib \
+	-I"$W/gen" -I"$S/userland/src" -I"$G/hakios-gl/include" -I"$M/include" -framework CoreFoundation -framework IOKit -framework IOSurface -lobjc \
+	"$D/libOSMesa.8.dylib" "$W/gen/eagl.c" "$G/hakios-gl/src/gl_hero.c" -o "$D/libsbgl.dylib"
+$CC -Wno-unused-function -dynamiclib -install_name /usr/lib/sbca.dylib -lobjc -framework IOSurface -framework CoreFoundation \
+	-DSBCA_QC_TABLE="\"sbca-qc/$BUILD.h\"" "$S/userland/src/sbca.c" -o "$O/usr/lib/sbca.dylib"
+cp "$O/usr/lib/sbca.dylib" "$O/usr/lib/s.dylib"
+bash "$S/tools/ios27/s9/build-small-libs.sh" "$O"
+for f in "$D"/*.dylib "$O"/usr/lib/{sbca,s}.dylib; do codesign -f -s - "$f"; done
+# every library a file needs is the system's or beside it; the user client is the S7's
+for f in "$D"/*.dylib "$O"/usr/lib/*.dylib; do
+	lipo -archs "$f" | grep -qx arm64
+	for d in $(otool -L "$f" | awk 'NR > 1 { print $1 }'); do
+		case $d in /System/*|/usr/lib/*) ;; $L/*) test -f "$O$d" ;; *) echo "$f needs $d" >&2; exit 1 ;; esac
+	done
+done
+strings - "$D/libdrm.2.dylib" | grep -qx HeroGPU
+nm -u "$D/libsbgl.dylib" | grep -q OSMesaSweetDirectSync
+(cd "$O" && find . -type f ! -name SHA256SUMS | sort | xargs shasum -a 256 > SHA256SUMS && cat SHA256SUMS)
