@@ -23,7 +23,12 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    # Three times on 25 December 2026 no macos-15-intel machine came within GitHub's 15 minutes: any one of these is enough.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +47,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install -q mako pyyaml packaging setuptools meson
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-          XC=$(ls -d /Applications/Xcode_16.4*.app | sort -V | tail -1)
+          XC=$(ls -d /Applications/Xcode_16.4*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] || XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
 
       - name: Build
@@ -66,7 +72,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: gfx-ios27
+          name: gfx-ios27-${{ matrix.runner }}
           path: |
             overlay
             build.log
