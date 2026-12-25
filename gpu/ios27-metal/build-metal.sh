@@ -87,9 +87,12 @@ W=$W SB=$S LLVM_AS=$W/llvm-as TARGETS="mmtest dylib" sh "$S/tools/ios27/metal2/m
 M2=$S/tools/ios27/metal2; B=$W/stage/StarbiteMetal.bundle; rm -rf "$B"; mkdir -p "$B"
 for x in TurnShaders:sweet_turn_metallib YCbCrProbe:sweet_ycc_probe_metallib FetchProbe:sweet_fetch_probe_metallib; do
 	n=${x%%:*}
-	xcrun -sdk iphoneos metal -mios-version-min=16.0 -c "$M2/$n.metal" -o "$W/$n.air"
-	xcrun -sdk iphoneos metallib "$W/$n.air" -o "$W/$n.metallib"
-	{ echo "static const unsigned char ${x##*:}[] = {"; xxd -i < "$W/$n.metallib"; echo "};"; } > "$M2/$n.inc"
+	# (turned screens and two probes, none of which the S7 needs yet: empty where this Xcode has no Metal compiler, as the S8+'s build)
+	if xcrun -sdk iphoneos metal -mios-version-min=16.0 -c "$M2/$n.metal" -o "$W/$n.air" && xcrun -sdk iphoneos metallib "$W/$n.air" -o "$W/$n.metallib"; then
+		{ echo "static const unsigned char ${x##*:}[] = {"; xxd -i < "$W/$n.metallib"; echo "};"; } > "$M2/$n.inc"
+	else
+		echo "build-metal: no Metal compiler: $n is empty"; echo "static const unsigned char ${x##*:}[] = { 0 };" > "$M2/$n.inc"
+	fi
 done
 (cd "$S" && python3 tools/ios27/metal/gen-native-dispatch.py "$M2/bridge/NativeMetalObjects.h" "$M2"
  python3 tools/ios27/metal/gen-no-bridge.py "$M2/bridge/NativeMetalObjects.h" "$W/no-bridge.c")

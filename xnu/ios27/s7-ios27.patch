@@ -2205,7 +2205,7 @@ index 0000000..6307e8c
 +}
 +#endif /* ARM64_BOARD_CONFIG_HEROLTE */
 diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
-index 9da542f..dabab5b 100644
+index 9da542f..1d2fa87 100644
 --- a/bsd/dev/herolte_gpu.c
 +++ b/bsd/dev/herolte_gpu.c
 @@ -11,20 +11,32 @@
@@ -3950,7 +3950,7 @@ index 9da542f..dabab5b 100644
  	if (mode >= 2) {
  		hg_pmic_dump();
  	}
-@@ -1370,12 +2847,1204 @@ hg_thread(void *arg, __unused wait_result_t wr)
+@@ -1370,12 +2847,1205 @@ hg_thread(void *arg, __unused wait_result_t wr)
  	}
  }
  
@@ -5043,6 +5043,7 @@ index 9da542f..dabab5b 100644
 +#include <sys/proc_info.h>
 +#include <sys/proc_internal.h>
 +#include <sys/bsdtask_info.h>
++extern int hz;
 +#define HTOP_MAX 700
 +static struct { pid_t pid; uint64_t used; } htop_was[HTOP_MAX], htop_now[HTOP_MAX];
 +static struct { char name[MAXCOMLEN + 1]; pid_t pid; uint64_t used; } htop_top[10];
@@ -5942,10 +5943,10 @@ index 45c1984..0f9829d 100644
  	return (long)epoch;
 diff --git a/iokit/Kernel/arm/HeroGPU.cpp b/iokit/Kernel/arm/HeroGPU.cpp
 new file mode 100644
-index 0000000..14846e9
+index 0000000..b405648
 --- /dev/null
 +++ b/iokit/Kernel/arm/HeroGPU.cpp
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,630 @@
 +/*
 + * HeroGPU: the Galaxy S7's Mali-T880 MP12 for user space, the kernel half of
 + * a Panfrost-style driver (Mesa's Panfrost/Midgard in an iOS process, the
@@ -5964,6 +5965,7 @@ index 0000000..14846e9
 + *   6 SurfaceBO   [IOSurface id]    -> [handle, gpu_va, size, bytes per row, width,
 + *                                       height, pixel format, offset, planes]
 + *   7 SyncBO      [handle]          clean+invalidate an imported surface's CPU caches
++ *   8 HostBO      [address, size]   -> [handle, gpu_va, size]  the caller's own pages, whole 4 KiB ones it may write
 + *
 + * Buffers are wired kernel buffers mapped noncached on the GPU side; the
 + * Mali is not IO-coherent, so the CPU sees them write-combined only (their
@@ -6005,6 +6007,7 @@ index 0000000..14846e9
 +	kHeroGPULog      = 5,
 +	kHeroGPUSurfaceBO = 6,
 +	kHeroGPUSyncBO   = 7,
++	kHeroGPUHostBO   = 8,
 +};
 +
 +#define HEROGPU_MAX_BOS         4096
@@ -6067,6 +6070,7 @@ index 0000000..14846e9
 +struct herogpu_bo {
 +	IOBufferMemoryDescriptor *mem;          /* own buffer, or NULL for an imported surface */
 +	SweetSurface             *surface;      /* imported IOSurface (retained), or NULL */
++	IOMemoryDescriptor       *host;         /* the client's own memory, wired (prepared) while the BO lives, or NULL */
 +	IOMemoryMap              *umap;
 +	uint64_t                  va;
 +	uint32_t                  pages;
@@ -6075,7 +6079,7 @@ index 0000000..14846e9
 +static bool
 +herogpu_bo_used(const struct herogpu_bo *bo)
 +{
-+	return bo->mem != NULL || bo->surface != NULL;
++	return bo->mem != NULL || bo->surface != NULL || bo->host != NULL;
 +}
 +
 +static IOMemoryDescriptor *
@@ -6147,6 +6151,55 @@ index 0000000..14846e9
 +	return true;
 +}
 +
++/*
++ * Map [address, address + size) of the client's task into the GPU (Metal's newBufferWithBytesNoCopy: and the surfaces made
++ * around a program's memory). The GPU's page tables here say read and write, so only memory the task itself may write is
++ * taken: prepare() for both directions fails on anything else (and gives a copy-on-write page its own copy first), and the
++ * Metal side copies such memory instead. The pages stay wired until the BO is freed, whatever the task unmaps meanwhile. The
++ * CPU's caches over them are the client's to clean (it has the addresses).
++ */
++static bool
++herogpu_bo_import_host(struct herogpu_bo *bo, task_t task, uint64_t address, uint64_t size)
++{
++	if (size == 0 || size > HEROGPU_MAX_BO_BYTES || ((address | size) & 0xfff) != 0 || address + size < address) {
++		return false;
++	}
++	IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange((mach_vm_address_t)address, (mach_vm_size_t)size,
++	    kIODirectionInOut, task);
++	if (md == NULL) {
++		return false;
++	}
++	if (md->prepare(kIODirectionInOut) != kIOReturnSuccess) {
++		md->release();
++		return false;
++	}
++	bo->pages = (uint32_t)(size / 0x1000);
++	uint64_t *pa = (uint64_t *)IOMallocData(bo->pages * sizeof(uint64_t));
++	bool ok = pa != NULL;
++	for (uint32_t i = 0; ok && i < bo->pages; i++) {
++		IOByteCount len = 0;
++		pa[i] = md->getPhysicalSegment((IOByteCount)i * 0x1000, &len, kIOMemoryMapperNone);
++		ok = pa[i] != 0 && (pa[i] & 0xfff) == 0 && len >= 0x1000;
++	}
++	bo->va = ok ? herolte_gpu_va_alloc(size) : 0;
++	ok = bo->va != 0 && herolte_gpu_map(bo->va, pa, bo->pages);
++	if (pa != NULL) {
++		IOFreeData(pa, bo->pages * sizeof(uint64_t));
++	}
++	if (!ok) {
++		if (bo->va != 0) {
++			herolte_gpu_unmap(bo->va, bo->pages);   /* and its VA */
++		}
++		md->complete(kIODirectionInOut);
++		md->release();
++		bo->va = 0;
++		bo->pages = 0;
++		return false;
++	}
++	bo->host = md;
++	return true;
++}
++
 +/* Allocate, zero, clean and GPU-map a buffer. */
 +static bool
 +herogpu_bo_create(struct herogpu_bo *bo, uint64_t size)
@@ -6199,6 +6252,10 @@ index 0000000..14846e9
 +	OSSafeReleaseNULL(bo->umap);
 +	OSSafeReleaseNULL(bo->mem);
 +	OSSafeReleaseNULL(bo->surface);
++	if (bo->host != NULL) {
++		bo->host->complete(kIODirectionInOut);
++		bo->host->release();
++	}
 +	bzero(bo, sizeof(*bo));
 +}
 +
@@ -6269,12 +6326,13 @@ index 0000000..14846e9
 +			int metal = 1;
 +			PE_parse_boot_argn("herometal", &metal, sizeof(metal));
 +			if (metal) {
-+				es->setProperty("MetalPluginName", "HeroMetal");
-+				es->setProperty("MetalPluginClassName", "HeroMetalDevice");
++				/* herometal=2 (iOS 27): Scion's plug-in over mali-metal for the T880 */
++				es->setProperty("MetalPluginName", metal == 2 ? "StarbiteMetal" : "HeroMetal");
++				es->setProperty("MetalPluginClassName", metal == 2 ? "HotMTL2Device" : "HeroMetalDevice");
 +			}
 +			es->registerService();
 +			IOLog("HEROGPU: IOAcceleratorES registered%s\n",
-+			    metal ? ", Metal plug-in HeroMetal.bundle" : "");
++			    metal == 2 ? ", Metal plug-in StarbiteMetal.bundle" : metal ? ", Metal plug-in HeroMetal.bundle" : "");
 +		}
 +		OSSafeReleaseNULL(es);
 +	}
@@ -6366,7 +6424,7 @@ index 0000000..14846e9
 +		break;
 +	case kHeroGPUMapBO: {
 +		struct herogpu_bo *bo = in0 && in0 <= HEROGPU_MAX_BOS ? &fBOs[in0 - 1] : NULL;
-+		if (bo == NULL || !herogpu_bo_used(bo)) {
++		if (bo == NULL || !herogpu_bo_used(bo) || bo->host != NULL) {    /* (its own memory: mapped already) */
 +			ret = kIOReturnBadArgument;
 +			break;
 +		}
@@ -6424,6 +6482,23 @@ index 0000000..14846e9
 +			ret = kIOReturnBadArgument;
 +		} else if (bo->surface != NULL) {
 +			herogpu_surface_sync(bo->surface);
++		}
++		break;
++	}
++	case kHeroGPUHostBO: {
++		unsigned i = 0;
++		while (i < HEROGPU_MAX_BOS && herogpu_bo_used(&fBOs[i])) {
++			i++;
++		}
++		if (i == HEROGPU_MAX_BOS) {
++			ret = kIOReturnNoResources;
++		} else if (!herogpu_bo_import_host(&fBOs[i], fTask, in0, in1)) {
++			ret = kIOReturnVMError;
++		} else {
++			out[0] = i + 1;
++			out[1] = fBOs[i].va;
++			out[2] = (uint64_t)fBOs[i].pages * 0x1000;
++			outCount = 3;
 +		}
 +		break;
 +	}
