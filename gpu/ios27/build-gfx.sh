@@ -11,6 +11,20 @@ S=$(cd "$1" && pwd); W=$(mkdir -p "$2" && cd "$2" && pwd); O=$(mkdir -p "$3" && 
 HERE=$(cd "$(dirname "$0")" && pwd); G=$HERE/..
 L=/usr/local/starbite/lib; D=$O$L; BUILD=24B156
 mkdir -p "$D" "$O/usr/lib" "$W/gen"
+# Mesa first, for the one edit AIR=0 leaves out: the disk cache's name (build-mesa.sh takes a tree that is there)
+mkdir -p "$W/mesa"
+[ -d "$W/mesa/mesa" ] || git clone -q --depth 1 --branch mesa-25.0.7 https://gitlab.freedesktop.org/mesa/mesa.git "$W/mesa/mesa"
+P=$W/mesa/mesa/src/gallium/drivers/panfrost
+cp "$HERE/hero_build_id.h" "$P/"
+python3 - "$P/pan_disk_cache.c" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+if 'hero_build_id.h' not in t:
+    assert 'build_id_find_nhdr_for_addr' in t
+    t, n = re.subn(r'^#include "util/', '#include "hero_build_id.h"\n#include "util/', t, count=1, flags=re.M)
+    assert n == 1
+    open(sys.argv[1], 'w').write(t)
+PY
 AIR=0 bash "$G/mesa/build-mesa.sh" "$W/mesa" "$W/mesa-out"
 cp "$W"/mesa-out/lib/{libOSMesa.8,libdrm.2}.dylib "$D/"
 [ ! -f "$W/mesa-out/lib/libglapi.0.dylib" ] || cp "$W/mesa-out/lib/libglapi.0.dylib" "$D/"
