@@ -59,7 +59,7 @@ run(const char *const argv[], unsigned limit)
 int
 main(void)
 {
-   const int mark = open(D "metal-test.done", O_WRONLY | O_CREAT | O_EXCL, 0644);
+   const int mark = open(D "metal-test-2.done", O_WRONLY | O_CREAT | O_EXCL, 0644);
    if (mark < 0) {
       printf("autorun: done before (%s)\n", strerror(errno));
       return 0;
@@ -69,15 +69,10 @@ main(void)
    fflush(stdout);
    sleep(90);
    static const char *const steps[][10] = {
-      {D "mmtest", "device"},
-      {D "mmtest", "probe"},
-      {D "mmtest", "clear", "256", "128", "0.25", "0.5", "0.75", "1"},
-      {D "mmtest", "--builtin", "triangle", "256", "128"},
-      {D "mmtest", "triangle", "256", "128"},
-      {D "mmtest", "--m2", "triangle", "256", "128"},
+      {D "mmtest", "triangle", "256", "128"}, /* (the first run, 25 December 2026: right to the pixel, as were six others) */
       {D "mmtest", "--target", "texture", "triangle", "750", "1334"},
       {D "mmtest", "features", "256", "128"},
-      {D "mtl27test", "--direct", "--shaders", "8"},
+      {D "mtl27test", "--direct", "--shaders", "24"},
    };
    unsigned failed = 0;
    const unsigned n = sizeof(steps) / sizeof(steps[0]);

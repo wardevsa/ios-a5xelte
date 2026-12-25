@@ -112,7 +112,8 @@ cp "$M2/Info.plist" "$B/"; cp "$W/stage/libmali_metal.dylib" "$B/"
 sed -i '' -e 's#"StarbiteMali"#"HeroGPU"#g' -e 's#"/System/Library/Extensions/StarbiteMetal.bundle/#"/private/var/herolte/StarbiteMetal.bundle/#' "$S/tools/ios27/metal/mtl27test.m"
 grep -c 'herolte/StarbiteMetal.bundle/StarbiteMetal' "$S/tools/ios27/metal/mtl27test.m"
 $CC -O2 -Wall -o "$W/stage/autorun" "$HERE/autorun.c"
-$CC -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -o "$W/stage/mtl27test" "$S/tools/ios27/metal/mtl27test.m" -framework Foundation \
+$CC -O2 -Wall -c "$HERE/crash.c" -o "$W/crash.o"
+$CC -fobjc-arc -O2 -Wall -Wno-deprecated-declarations -o "$W/stage/mtl27test" "$S/tools/ios27/metal/mtl27test.m" "$W/crash.o" -framework Foundation \
 	-framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation
 codesign -f -s - "$B/libmali_metal.dylib" "$W/stage/mtl27test" "$W/stage/mmtest" "$W/stage/autorun"; codesign -f -s - "$B"
 # --- what must be true of it
