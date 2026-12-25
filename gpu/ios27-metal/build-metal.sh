@@ -53,11 +53,15 @@ cpu_family = 'aarch64'
 cpu = 'arm64'
 endian = 'little'
 EOF
+# Mesa's OpenCL tools make shaders of its own for Vulkan and GL drivers, neither built here: stand-ins that fail if anything calls them
+mkdir -p "$W/none"; for t in mesa_clc vtn_bindgen2 panfrost_compile; do printf '#!/bin/sh\necho "$0: not here" >&2\nexit 1\n' > "$W/none/$t"; chmod +x "$W/none/$t"; done
+export PATH=$W/none:$PATH
 # softpipe is configured, never built: without a graphics driver Mesa makes NIR a stub (mali-metal/tools/mesa-host.sh)
 meson setup "$MB" "$M" --cross-file "$MS/ios.ini" --buildtype=release -Db_ndebug=true --wrap-mode=nofallback -Dplatforms= \
 	-Dgallium-drivers=softpipe -Dvulkan-drivers= -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=true -Dgles1=disabled \
 	-Dgles2=disabled -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
-	-Dglvnd=disabled -Dvideo-codecs= -Dtools=panfrost -Dbuild-tests=false -Dllvm=disabled -Dshader-cache=disabled -Dlmsensors=disabled
+	-Dglvnd=disabled -Dvideo-codecs= -Dtools=panfrost -Dbuild-tests=false -Dllvm=disabled -Dshader-cache=disabled -Dlmsensors=disabled \
+	-Dprecomp-compiler=system -Dmesa-clc=system
 P=src/panfrost
 LIBS="$P/lib/libpan-arch-v5.a $P/lib/libpan-arch-v6.a $P/lib/libpan-format-v5.a $P/lib/libpan-format-v6.a $P/lib/libpanfrost_lib.a
 $P/compiler/bifrost/libpanfrost_bifrost.a $P/compiler/midgard/libpanfrost_midgard.a $P/compiler/libpanfrost_compiler.a
