@@ -36,7 +36,7 @@ index 326c352..f621f13 100644
  
  clean:
 diff --git a/mali-metal/src/air.c b/mali-metal/src/air.c
-index 2b05e6c..91e74b3 100644
+index 2b05e6c..5153a2c 100644
 --- a/mali-metal/src/air.c
 +++ b/mali-metal/src/air.c
 @@ -21,6 +21,8 @@
@@ -53,7 +53,7 @@ index 2b05e6c..91e74b3 100644
  
  /* Bump when what a cache entry holds, or how a binary is made from AIR, changes (a new Mesa pin or patch too). */
 -#define MM_CACHE_VERSION 8 /* 2: pan_shader_info.ubo_mask is the constant buffers read (M2); 3: constant data;
-+#define MM_CACHE_VERSION 0x52 /* (arch 5, second: compiled with its own options) */
++#define MM_CACHE_VERSION 0x53 /* (arch 5, third: derivatives of halves) */
 +#define MM_CACHE_VERSION_V6 8 /* 2: pan_shader_info.ubo_mask is the constant buffers read (M2); 3: constant data;
                              * 4: a fragment function's key holds its targets' formats (framebuffer fetch);
                              * 5: noperspective from the linked fragment function; 6: render functions' device
