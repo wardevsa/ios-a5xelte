@@ -2205,10 +2205,10 @@ index 0000000..6307e8c
 +}
 +#endif /* ARM64_BOARD_CONFIG_HEROLTE */
 diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
-index 9da542f..752d813 100644
+index 9da542f..5a6cfeb 100644
 --- a/bsd/dev/herolte_gpu.c
 +++ b/bsd/dev/herolte_gpu.c
-@@ -11,20 +11,32 @@
+@@ -11,20 +11,33 @@
   * Boot-arg herogpu=0 skips everything, 1 (default) probes, 2 also dumps the
   * PMIC, 3-5 also run GPU jobs on one core (see the stage comment below).
   */
@@ -2243,10 +2243,11 @@ index 9da542f..752d813 100644
 +bool herolte_gpu_map(uint64_t va, const uint64_t *pages, unsigned n);
 +void herolte_gpu_unmap(uint64_t va, unsigned n);
 +uint32_t herolte_gpu_submit(unsigned js, uint64_t jc, uint64_t *us);
++uint32_t herolte_gpu_submit_list(const uint64_t *jobs, unsigned n, uint64_t *us, uint64_t *which);
  
  #define HG_PMU_PA       0x105c0000u
  #define HG_PMU_G3D_CONF 0x4060u
-@@ -69,6 +81,25 @@ hg_msleep(unsigned ms)
+@@ -69,6 +82,25 @@ hg_msleep(unsigned ms)
  	thread_block(THREAD_CONTINUE_NULL);
  }
  
@@ -2272,7 +2273,7 @@ index 9da542f..752d813 100644
  static bool
  hg_powered(vm_offset_t pmu)
  {
-@@ -131,6 +162,8 @@ hg_probe(vm_offset_t pmu, const char *when)
+@@ -131,6 +163,8 @@ hg_probe(vm_offset_t pmu, const char *when)
   * Stage 2 (herogpu>=2): S2MPS16 registers, read through the APM like the
   * touch supplies, to find vdd_g3d (BUCK6). Nothing is written.
   */
@@ -2281,7 +2282,7 @@ index 9da542f..752d813 100644
  static void
  hg_pmic_dump(void)
  {
-@@ -277,9 +310,13 @@ hg_zero(vm_offset_t va, size_t bytes)
+@@ -277,9 +311,13 @@ hg_zero(vm_offset_t va, size_t bytes)
   * panel at HG_PANEL_VA (8 level-3 tables of 2 MiB each), and src_n pages
   * of an iOS surface at HG_SRC_VA.
   */
@@ -2295,7 +2296,7 @@ index 9da542f..752d813 100644
  	hg_zero(hg_mem, HG_TEST_BYTES);
  	volatile uint64_t *l0 = (volatile uint64_t *)hg_mem;
  	volatile uint64_t *l1 = (volatile uint64_t *)(hg_mem + 0x1000);
-@@ -316,43 +353,436 @@ hg_tables(bool panel, const uint64_t *src, unsigned src_n)
+@@ -316,43 +354,436 @@ hg_tables(bool panel, const uint64_t *src, unsigned src_n)
  
  /* Shader cores a job may use (JS_AFFINITY). */
  static uint32_t hg_affinity = 1;
@@ -2746,7 +2747,7 @@ index 9da542f..752d813 100644
  	for (unsigned i = 0; i < 20000; i++) {
  		jirq = hg_rd(hg_gpu, JOB_IRQ_RAWSTAT);
  		mirq = hg_rd(hg_gpu, MMU_IRQ_RAWSTAT);
-@@ -360,19 +790,41 @@ hg_run(unsigned js, const char *what)
+@@ -360,19 +791,41 @@ hg_run(unsigned js, const char *what)
  		if ((jirq & ((1u << js) | (1u << (js + 16)))) || mirq || (girq & 0x81)) {
  			break;
  		}
@@ -2794,7 +2795,7 @@ index 9da542f..752d813 100644
  	return ok;
  }
  
-@@ -487,6 +939,10 @@ hg_job_fragment_rt(uint64_t pixels_va, uint32_t w, uint32_t h, uint32_t stride,
+@@ -487,6 +940,10 @@ hg_job_fragment_rt(uint64_t pixels_va, uint32_t w, uint32_t h, uint32_t stride,
  	return hg_run(0, what);
  }
  
@@ -2805,7 +2806,7 @@ index 9da542f..752d813 100644
  
  static uint64_t
  hg_us_since(uint64_t start)
-@@ -977,12 +1433,47 @@ hgp_mmu_flush(uint64_t va, unsigned log2_size)
+@@ -977,12 +1434,47 @@ hgp_mmu_flush(uint64_t va, unsigned log2_size)
  	return hgp_as_idle();
  }
  
@@ -2855,7 +2856,7 @@ index 9da542f..752d813 100644
  		return false;
  	}
  	if (!hg_gpu) {
-@@ -993,9 +1484,10 @@ hgp_setup(void)
+@@ -993,9 +1485,10 @@ hgp_setup(void)
  	}
  	hgp_scr = ml_io_map(HG_SCR_PA, HG_SCR_BYTES);
  	if (!hg_gpu || !hg_mem || !hgp_scr) {
@@ -2867,7 +2868,7 @@ index 9da542f..752d813 100644
  	uint32_t all = hg_rd(hg_gpu, SHADER_PRESENT_LO);
  	if (!hg_power(L2_PWRON_LO, L2_READY_LO, hg_rd(hg_gpu, L2_PRESENT_LO), "L2") ||
  	    !hg_power(SHADER_PWRON_LO, SHADER_READY_LO, all, "all shader cores") ||
-@@ -1003,10 +1495,15 @@ hgp_setup(void)
+@@ -1003,10 +1496,15 @@ hgp_setup(void)
  		hg_cores_off();
  		return false;
  	}
@@ -2883,7 +2884,7 @@ index 9da542f..752d813 100644
  	volatile uint64_t *l2t = (volatile uint64_t *)(hg_mem + 0x2000);
  	volatile uint64_t *sl3 = (volatile uint64_t *)(hg_mem + HG_SCR_L3_OFF);
  	l2t[(HG_SCR_VA >> 21) & 0x1ff] = (HG_TEST_PA + HG_SCR_L3_OFF) | 3;
-@@ -1016,6 +1513,23 @@ hgp_setup(void)
+@@ -1016,6 +1514,23 @@ hgp_setup(void)
  	hg_zero(scr, S_HEAP + S_HEAP_BYTES);
  	hg_zero(scr + HGP_L3_OFF, HGP_SLOTS * HGP_SLOT_TABLES * 0x1000);
  	bzero(hgp_slots, sizeof(hgp_slots));
@@ -2907,7 +2908,7 @@ index 9da542f..752d813 100644
  
  	/* Shader, Renderer State + Blend, Viewport: as herogpu=9. */
  	for (unsigned i = 0; i < 20; i++) {
-@@ -1128,8 +1642,8 @@ herolte_gpu_present_slot(uint32_t id, uint64_t first_pa)
+@@ -1128,8 +1643,8 @@ herolte_gpu_present_slot(uint32_t id, uint64_t first_pa)
  }
  
  /* Map n 4 KiB pages of a surface into a slot (round robin); slot or -1. */
@@ -2918,7 +2919,7 @@ index 9da542f..752d813 100644
  {
  	if (hgp_state == 0) {
  		hgp_state = hgp_setup() ? 1 : -1;
-@@ -1173,90 +1687,598 @@ herolte_gpu_present_map(uint32_t id, const uint64_t *pages, unsigned n)
+@@ -1173,90 +1688,621 @@ herolte_gpu_present_map(uint32_t id, const uint64_t *pages, unsigned n)
  }
  
  /*
@@ -3568,6 +3569,29 @@ index 9da542f..752d813 100644
 +	return status;
 +}
 +
++/*
++ * N chains in order, a pass's vertex and tiler chain (bit 0 set: JS1) and then its fragment chain: a frame of the home
++ * screen is some 28, and a call for each cost more than some of the jobs. The GPU is let go after each fragment chain, so
++ * that another client's or the panel's job waits for one pass and not for the frame. Status of the first that failed.
++ */
++uint32_t
++herolte_gpu_submit_list(const uint64_t *jobs, unsigned n, uint64_t *us, uint64_t *which)
++{
++	uint32_t first = 0;
++	uint64_t total = 0;
++	for (unsigned i = 0; i < n; i++) {
++		uint64_t took = 0;
++		uint32_t status = herolte_gpu_submit((unsigned)(jobs[i] & 1), jobs[i] & ~1ull, &took);
++		total += took;
++		if (status && !first) {
++			first = status;
++			*which = i;
++		}
++	}
++	*us = total;
++	return first;
++}
++
 +/* herogpu=7, step 2: all shader cores clear the whole panel, timed. */
 +static void
 +hg_all_cores_test(uint64_t hold)
@@ -3588,7 +3612,7 @@ index 9da542f..752d813 100644
  }
  
  static void
-@@ -1348,34 +2370,1727 @@ hg_jobs(vm_offset_t pmu, int mode)
+@@ -1348,34 +2394,1727 @@ hg_jobs(vm_offset_t pmu, int mode)
  	hg_cores_off();
  }
  
@@ -3619,17 +3643,10 @@ index 9da542f..752d813 100644
 -	if (mode >= 2) {
 -		hg_pmic_dump();
 -	}
--	if (mode >= 3) {
--		hg_jobs(pmu, mode);
--	}
 +	hg_wr(base, off, (hg_rd(base, off) & ~(1u << 12)) | (src << 12));
 +	delay(50);
- }
- 
--void
--herolte_gpu_probe(void)
--{
--	int enabled = 1;
++}
++
 +static const struct {
 +	uint16_t off;
 +	uint8_t ratio;
@@ -4086,11 +4103,11 @@ index 9da542f..752d813 100644
 +	if (mode >= 2) {
 +		hg_pmic_dump();
 +	}
-+	if (mode >= 3) {
-+		hg_jobs(pmu, mode);
-+	}
-+}
-+
+ 	if (mode >= 3) {
+ 		hg_jobs(pmu, mode);
+ 	}
+ }
+ 
 +/*
 + * Boot-arg heroaudio=1: the first step to sound, the codec answering over SPI from XNU. CS47L91 ("moon") on SPI0,
 + * 0x14d20000, pins GPE2-0/2/3 function 2 and chip select GPE2-1 by hand, reset GPE6-5 (bank_type_4, PERIC1 pins at
@@ -4385,7 +4402,7 @@ index 9da542f..752d813 100644
 +ha_serve_start(vm_offset_t i2s)
 +{
 +	extern kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
- 	thread_t thread;
++	thread_t thread;
 +	ha_i2s = i2s;
 +	/* Half a second of 440 Hz through the ring: heard, this path is good, whatever iOS does. */
 +	int32_t a = 0, b = 2621;
@@ -4401,7 +4418,7 @@ index 9da542f..752d813 100644
 +	}
 +	printf("HEROLTE AUDIO: playing\n");
 +}
- 
++
 +/* Before anything else of the sound: mediaserverd opens the device as it starts, long before the codec is set up. */
 +static void
 +ha_dev_make(void)
@@ -5297,11 +5314,11 @@ index 9da542f..752d813 100644
 +	}
 +}
 +
-+void
-+herolte_gpu_probe(void)
-+{
-+	int enabled = 1;
-+	thread_t thread;
+ void
+ herolte_gpu_probe(void)
+ {
+ 	int enabled = 1;
+ 	thread_t thread;
 +	uint32_t twrp = 0;
 +
 +	PE_parse_boot_argn("herogpu_flush", &hg_flush_mode, sizeof(hg_flush_mode));
@@ -5323,7 +5340,7 @@ index 9da542f..752d813 100644
 +	    kernel_thread_start(hg_twrp_thread, (void *)(uintptr_t)twrp, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	}
-+
+ 
 +	int audio = 0;
 +	if (PE_parse_boot_argn("heroaudio", &audio, sizeof(audio)) && audio &&
 +	    kernel_thread_start(hg_audio_thread, (void *)(uintptr_t)audio, &thread) == KERN_SUCCESS) {
@@ -6125,10 +6142,10 @@ index 45c1984..0f9829d 100644
  	return (long)epoch;
 diff --git a/iokit/Kernel/arm/HeroGPU.cpp b/iokit/Kernel/arm/HeroGPU.cpp
 new file mode 100644
-index 0000000..b405648
+index 0000000..576dee9
 --- /dev/null
 +++ b/iokit/Kernel/arm/HeroGPU.cpp
-@@ -0,0 +1,630 @@
+@@ -0,0 +1,648 @@
 +/*
 + * HeroGPU: the Galaxy S7's Mali-T880 MP12 for user space, the kernel half of
 + * a Panfrost-style driver (Mesa's Panfrost/Midgard in an iOS process, the
@@ -6178,6 +6195,7 @@ index 0000000..b405648
 +bool herolte_gpu_map(uint64_t va, const uint64_t *pages, unsigned n);
 +void herolte_gpu_unmap(uint64_t va, unsigned n);
 +uint32_t herolte_gpu_submit(unsigned js, uint64_t jc, uint64_t *us);
++uint32_t herolte_gpu_submit_list(const uint64_t *jobs, unsigned n, uint64_t *us, uint64_t *which);
 +}
 +
 +enum {
@@ -6190,6 +6208,7 @@ index 0000000..b405648
 +	kHeroGPUSurfaceBO = 6,
 +	kHeroGPUSyncBO   = 7,
 +	kHeroGPUHostBO   = 8,
++	kHeroGPUSubmitList = 9, /* up to 16 chains in order, bit 0 of each its js -> [status, us, index of the first that failed] */
 +};
 +
 +#define HEROGPU_MAX_BOS         4096
@@ -6634,6 +6653,22 @@ index 0000000..b405648
 +		IOLockLock(fLock);
 +		outCount = 2;
 +		break;
++	case kHeroGPUSubmitList: {
++		uint64_t jobs[16];
++		unsigned n = args->scalarInputCount;
++		if (n == 0 || n > 16) {
++			ret = kIOReturnBadArgument;
++			break;
++		}
++		for (unsigned i = 0; i < n; i++) {
++			jobs[i] = args->scalarInput[i];
++		}
++		IOLockUnlock(fLock);
++		out[0] = herolte_gpu_submit_list(jobs, n, &out[1], &out[2]);
++		IOLockLock(fLock);
++		outCount = 3;
++		break;
++	}
 +	case kHeroGPUSurfaceBO: {
 +		unsigned i = 0;
 +		while (i < HEROGPU_MAX_BOS && herogpu_bo_used(&fBOs[i])) {

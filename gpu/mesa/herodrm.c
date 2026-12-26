@@ -52,7 +52,7 @@ kern_return_t IOConnectCallMethod(io_connect_t connection, uint32_t selector,
 
 #define EXPORT __attribute__((visibility("default")))
 
-enum { SEL_PARAM, SEL_CREATE, SEL_FREE, SEL_MAP, SEL_SUBMIT, SEL_LOG, SEL_SURFACE_BO, SEL_SYNC_BO, SEL_HOST_BO };
+enum { SEL_PARAM, SEL_CREATE, SEL_FREE, SEL_MAP, SEL_SUBMIT, SEL_LOG, SEL_SURFACE_BO, SEL_SYNC_BO, SEL_HOST_BO, SEL_SUBMIT_LIST };
 
 #define MAX_BOS 4096
 
@@ -431,6 +431,67 @@ submit_now(uint64_t jc, uint64_t js)
 }
 
 /*
+ * herodrm_batch(1) (mali-metal): submits are held, and go to the kernel in one call -- at herodrm_flush(), at any other
+ * request and any wait, or when the call has no more room. A pass is two jobs of some 0.4 ms and each call cost another
+ * 0.13, 28 of them in a frame of the home screen. Called with the lock held. A kernel without the call gets them one at a time.
+ */
+#define HELD_MAX 14
+static uint64_t held[HELD_MAX];         /* the chain, and in bit 0 (it is 64-byte aligned) its slot */
+static unsigned held_n;
+static bool batch_on, batch_refused;
+
+static int
+flush_held(void)
+{
+   const unsigned n = held_n;
+   int r = 0;
+   held_n = 0;
+   if (!n)
+      return 0;
+   if (n > 1 && !batch_refused) {
+      uint64_t out[3] = {0};
+      const uint64_t t0 = now_ns();
+      const uint32_t kr = call(SEL_SUBMIT_LIST, held, n, out, 3);
+      const uint64_t t1 = now_ns();
+      if (!kr) {
+         submits += n;
+         st.submits += n;
+         st.gpu_us += out[1];
+         st.submit_ns += t1 - t0;
+         stats_tick(t1);
+         if (out[0] && ++faults <= 16)
+            herodrm_log("SUBMIT of %u: job %llu jc 0x%llx: status 0x%llx", n, (unsigned long long)out[2],
+                        (unsigned long long)(out[2] < n ? held[out[2]] : 0), (unsigned long long)out[0]);
+         return 0;
+      }
+      batch_refused = true;
+      herodrm_log("this kernel takes one job a call (0x%x)", kr);
+   }
+   for (unsigned i = 0; i < n; i++)
+      if (submit_now(held[i] & ~1ull, held[i] & 1))
+         r = -1;
+   return r;
+}
+
+EXPORT void
+herodrm_batch(int on)
+{
+   const char *v = getenv("HERO_BATCH");
+   pthread_mutex_lock(&lock);
+   flush_held();
+   batch_on = on && !(v && *v == '0');
+   pthread_mutex_unlock(&lock);
+}
+
+EXPORT void
+herodrm_flush(void)
+{
+   pthread_mutex_lock(&lock);
+   flush_held();
+   pthread_mutex_unlock(&lock);
+}
+
+/*
  * HERO_ASYNC=1: a submit goes on a queue and returns; a thread of its own
  * makes the kernel's call, which lasts as long as the job. In order, so one
  * job's results are there for the next, as the kernel's synchronous submits
@@ -512,6 +573,11 @@ submit(struct drm_panfrost_submit *s)
       async_on = a && *a == '1' && pthread_create(&thread, NULL, queue_worker, NULL) == 0;
       herodrm_log("submits are %s", async_on ? "queued (HERO_ASYNC=1)" : "synchronous");
    }
+   if (!async_on && batch_on && !(s->jc & 1)) {
+      __asm__ volatile ("dsb sy" ::: "memory");
+      held[held_n++] = s->jc | js;
+      return held_n == HELD_MAX ? flush_held() : 0;
+   }
    if (!async_on)
       return submit_now(s->jc, js);
    /* This thread's write-combined writes of the chain land before another core starts the job. */
@@ -542,6 +608,8 @@ drmIoctl(int fd, unsigned long request, void *arg)
       pthread_mutex_unlock(&lock);
       return fail(ENODEV);
    }
+   if (request != DRM_IOCTL_PANFROST_SUBMIT)
+      flush_held();
    switch (request) {
    case DRM_IOCTL_PANFROST_GET_PARAM: {
       struct drm_panfrost_get_param *p = arg;
@@ -657,6 +725,7 @@ drmCloseBufferHandle(int fd, uint32_t handle)
 {
    (void)fd;
    pthread_mutex_lock(&lock);
+   flush_held();
    int r = free_bo(handle);
    pthread_mutex_unlock(&lock);
    return r;
@@ -738,6 +807,7 @@ EXPORT int
 herodrm_bo_sync(uint32_t handle)
 {
    pthread_mutex_lock(&lock);
+   flush_held();
    queue_drain();
    uint64_t in = handle;
    uint32_t kr = conn ? call(SEL_SYNC_BO, &in, 1, NULL, 0) : 1;
@@ -805,6 +875,8 @@ drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles, int64_t timeout_
                unsigned flags, uint32_t *first_signaled)
 {
    (void)fd; (void)handles; (void)num_handles; (void)timeout_nsec; (void)flags;
+   if (batch_on)
+      herodrm_flush();
    queue_drain();
    if (first_signaled)
       *first_signaled = 0;

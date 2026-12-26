@@ -39,7 +39,7 @@
        tex.offset = (1) |                   /* full */
 --- a/src/panfrost/compiler/midgard/midgard_compile.c
 +++ b/src/panfrost/compiler/midgard/midgard_compile.c
-@@ -380,9 +380,205 @@
+@@ -380,9 +380,215 @@
     NIR_PASS(_, nir, nir_lower_vars_to_ssa);
  }
  
@@ -133,6 +133,16 @@
 +      b->shader->info.inputs_read |= VARYING_BIT_FACE;
 +      break;
 +   }
++   /* the texture unit's derivative reads and writes 32-bit registers and midgard_emit_derivatives says so whatever it is given: a
++    * half's was taken of two halves read as a float (QuartzCore's glass: air.fwidth.f16 of its distance field is the width of its
++    * edge, and the corners were noise) */
++   case nir_intrinsic_ddx:
++   case nir_intrinsic_ddy:
++      if (intr->def.bit_size != 16)
++         return false;
++      v = nir_f2f32(b, intr->src[0].ssa);
++      v = nir_f2f16(b, intr->intrinsic == nir_intrinsic_ddx ? nir_ddx(b, v) : nir_ddy(b, v));
++      break;
 +   /* discard here leaves the pixel's neighbours their derivatives, which is demote (GL's discard_is_demote) */
 +   case nir_intrinsic_demote:
 +      nir_terminate(b);
@@ -245,7 +255,7 @@
     midgard_lower_texture_nir(nir, gpu_id);
  
     if (nir->info.stage == MESA_SHADER_VERTEX) {
-@@ -500,6 +696,10 @@
+@@ -500,6 +706,10 @@
     NIR_PASS(progress, nir, nir_opt_algebraic_late);
     NIR_PASS(progress, nir, nir_opt_algebraic_distribute_src_mods);
  
