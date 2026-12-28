@@ -1,0 +1,193 @@
+--- a/bsd/dev/herolte_battery.c
++++ b/bsd/dev/herolte_battery.c
+@@ -27,6 +27,7 @@
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ int herolte_fg_init(void);
+ int herolte_fg_read(unsigned *percent, unsigned *mv, int *ma, unsigned *rem_mah, unsigned *full_mah);
++int herolte_chg_poll(bool *external, bool *charging, bool *full);
+ 
+ #define FG_HSI2C_PA     0x13650000u
+ #define FG_PINS_PA      0x136d0000u     /* GPI0 +0x00, GPD0 +0x20, GPD1 +0x40 */
+@@ -207,6 +208,122 @@
+ 	return ok;
+ }
+ 
++/*
++ * MAX77854 charger slave 0x69 on the same HSI2C1 bus (drivers/mfd/max77854.c
++ * I2C_ADDR_CHG 0xD2 >> 1). Android's charger driver clears CHG_CNFG_06 WDTCLR
++ * on every health poll; S-Boot leaves WDTEN set, so without this the charger
++ * gives up about 80 seconds after iOS takes over ("battery, not charging").
++ * Reading DETAILS_00/01 also gives real cable/charge/full state instead of
++ * guessing from the gauge's current sign. Boot-arg herochgwdt=0 makes this
++ * read-only; herochgma=N sets the input current limit (default 1500 mA).
++ */
++#define CHG_ADDR        0x69u
++#define CHG_DETAILS_00  0xb3u
++#define CHG_DETAILS_01  0xb4u
++#define CHG_DETAILS_02  0xb5u
++#define CHG_CNFG_00     0xb7u
++#define CHG_CNFG_02     0xb9u
++#define CHG_CNFG_06     0xbdu
++#define CHG_CNFG_09     0xc0u
++#define CHG_WDTEN       0x10u
++#define CHG_WDTCLR      0x01u
++#define CHG_KICK_MAX_C  600     /* 60.0 C, battery thermistor tenths */
++
++static bool
++chg_byte(uint8_t reg, uint8_t *value)
++{
++	bool ok = false;
++	for (unsigned attempt = 0; attempt < 3 && !ok; attempt++) {
++		lck_mtx_lock(&fg_bus_mtx);
++		fg_addr = CHG_ADDR;
++		ok = fg_message(false, &reg, 1, false) && fg_message(true, value, 1, true);
++		fg_addr = FG_ADDR;
++		lck_mtx_unlock(&fg_bus_mtx);
++		if (!ok) {
++			delay(500);
++		}
++	}
++	return ok;
++}
++
++static bool
++chg_write(uint8_t reg, uint8_t value)
++{
++	uint8_t b[2] = { reg, value };
++	lck_mtx_lock(&fg_bus_mtx);
++	fg_addr = CHG_ADDR;
++	bool ok = fg_message(false, b, 2, true);
++	fg_addr = FG_ADDR;
++	lck_mtx_unlock(&fg_bus_mtx);
++	return ok;
++}
++
++int
++herolte_chg_poll(bool *external, bool *charging, bool *full)
++{
++	static int kick = -1;
++	if (kick < 0) {
++		kick = 1;
++		PE_parse_boot_argn("herochgwdt", &kick, sizeof(kick));
++	}
++	uint8_t d0, d1, d2, c0, c2, c6, c9;
++	if (!fg_i2c || !chg_byte(CHG_DETAILS_00, &d0) || !chg_byte(CHG_DETAILS_01, &d1) ||
++	    !chg_byte(CHG_DETAILS_02, &d2) || !chg_byte(CHG_CNFG_00, &c0) ||
++	    !chg_byte(CHG_CNFG_02, &c2) || !chg_byte(CHG_CNFG_06, &c6) ||
++	    !chg_byte(CHG_CNFG_09, &c9)) {
++		return -1;
++	}
++	if (d0 == 0xff && d1 == 0xff && c0 == 0xff && c6 == 0xff) {
++		static unsigned bad;
++		if (bad++ < 3) {
++			printf("HEROLTE CHG: charger 0x69 registers all read 0xff: nothing written\n");
++		}
++		return -1;              /* fall back to the gauge's current */
++	}
++	extern volatile int herolte_fg_temp_dc;         /* tenths of a degree, -10000 until read */
++	int temp_dc = herolte_fg_temp_dc;
++	static unsigned polls;
++	/* The gauge is read just before this, so the thermistor is fresh. */
++	bool cool = temp_dc > -10000 ? temp_dc < CHG_KICK_MAX_C : polls++ < 5;
++	bool kicked = false;
++	if (kick && (c0 & CHG_WDTEN) && cool) {
++		kicked = chg_write(CHG_CNFG_06, (uint8_t)(c6 | CHG_WDTCLR));
++	}
++	static int ilim_ma = -1;
++	if (ilim_ma < 0) {
++		ilim_ma = 1500;
++		PE_parse_boot_argn("herochgma", &ilim_ma, sizeof(ilim_ma));
++		ilim_ma = ilim_ma > 2000 ? 2000 : ilim_ma;
++	}
++	uint8_t want9 = (uint8_t)(ilim_ma / 33);
++	if (ilim_ma > 0 && ((d0 >> 5) & 3u) == 3u && cool &&
++	    (c9 & 0x7fu) < want9 && (c6 & 0x0cu) == 0x0cu) {
++		uint8_t n9 = (uint8_t)((c9 & 0x80u) | want9);
++		if (chg_write(CHG_CNFG_09, n9) && chg_byte(CHG_CNFG_09, &c9)) {
++			printf("HEROLTE CHG: input limit %u mA -> %#x (read back %#x)\n",
++			    (unsigned)ilim_ma, n9, c9);
++		}
++	}
++	unsigned dtls = d1 & 0x0fu;
++	*external = ((d0 >> 5) & 3u) == 3u;
++	*charging = *external && dtls <= 3u;
++	*full = *external && dtls == 4u;
++	static unsigned logged;
++	static uint8_t last_d1 = 0xff, last_c0 = 0xff, last_d0 = 0xff;
++	if (logged++ % 10 == 0 || d1 != last_d1 || c0 != last_c0 || d0 != last_d0) {
++		printf("HEROLTE CHG: in=%u dtls=%#x bat=%u byp=%#x cnfg00=%#x cnfg02=%#x cnfg06=%#x cnfg09=%#x | %s%s (battery %d dC)\n",
++		    (d0 >> 5) & 3u, dtls, (d1 >> 4) & 7u, d2 & 0x0fu, c0, c2, c6, c9,
++		    !(c0 & CHG_WDTEN) ? "watchdog off" : kicked ? "watchdog cleared" :
++		    kick ? "watchdog NOT cleared" : "read only",
++		    *charging ? ", charging" : *full ? ", full" : *external ? ", cable, not charging" : ", no cable",
++		    temp_dc);
++	}
++	last_d1 = d1;
++	last_c0 = c0;
++	last_d0 = d0;
++	return 0;
++}
++
+ int
+ herolte_fg_init(void)
+ {
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -17,12 +17,15 @@
+ extern "C" int herolte_fg_init(void);
+ extern "C" int herolte_fg_read(unsigned *percent, unsigned *mv, int *ma,
+     unsigned *rem_mah, unsigned *full_mah);
++extern "C" int herolte_chg_poll(bool *external, bool *charging, bool *full);
+ #define BATTERY_DESIGN_MAH 3600u        /* SM-G935F EB-BG935ABE (hero2lte branch) */
++#define BATTERY_POLL_MS 5000u           /* charger plug/unplug should not take 30 s */
+ #else
+ /* bsd/dev/sweet_spmi.c */
+ extern "C" int sweet_spmi_init(void);
+ extern "C" int sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out);
+ #define BATTERY_DESIGN_MAH 5020u
++#define BATTERY_POLL_MS 30000u
+ #endif
+ 
+ class SweetBattery : public IOPMPowerSource {
+@@ -230,14 +233,18 @@
+ 		publish(100, 4200, 0, true, true, false, true, false, false);
+ 		return;
+ 	}
+-	/* No charger driver: the gauge's charge current marks a cable. */
+-	bool charging = ma > 20;
++	/* MAX77854 charger state: cable, charging and full are not the gauge's current sign. */
++	bool charging = ma > 20, external = charging, chg_full = false;
++	if (herolte_chg_poll(&external, &charging, &chg_full) != 0) {
++		external = charging = ma > 20;
++		chg_full = false;
++	}
+ 	static unsigned logged;
+ 	if (logged++ % 10 == 0) {
+-		IOLog("SWEET BATTERY: %u%% %umV %dmA rem=%umAh full=%umAh\n",
+-		    percent, mv, ma, rem, full);
++		IOLog("SWEET BATTERY: %u%% %umV %dmA rem=%umAh full=%umAh | ext=%d chg=%d chgfull=%d\n",
++		    percent, mv, ma, rem, full, external ? 1 : 0, charging ? 1 : 0, chg_full ? 1 : 0);
+ 	}
+-	publish(percent, mv, ma, charging, charging, charging, false, true, true);
++	publish(chg_full ? 100 : percent, mv, ma, external, external, charging, chg_full, true, true);
+ }
+ #else
+ void
+@@ -290,7 +297,7 @@
+ 	SweetBattery *self = OSDynamicCast(SweetBattery, owner);
+ 	if (self && self->fRunning) {
+ 		self->poll();
+-		sender->setTimeoutMS(30000);
++		sender->setTimeoutMS(BATTERY_POLL_MS);
+ 	}
+ }
+ 
+@@ -316,7 +323,7 @@
+ 		if (fLoop && fTimer && fLoop->addEventSource(fTimer) == kIOReturnSuccess) {
+ 			fTimerAdded = true;
+ 			fRunning = true;
+-			fTimer->setTimeoutMS(30000);
++			fTimer->setTimeoutMS(BATTERY_POLL_MS);
+ 		} else {
+ 			fReal = false;
+ 			poll();

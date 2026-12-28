@@ -1,0 +1,267 @@
+HERO2LTE screen brightness control (0347)
+
+Standalone port of only the brightness pieces of the skipped Note FE 0342 patch:
+sysctl kern.notefe_brightness, an AppleARMBacklight child, GPU present-copy
+dimming, and a configurable floor. No camera/BT/charger/IRQ/zero-copy hunks.
+Generated against the CI xnu/ tree, so paths are a/bsd/... and a/iokit/... .
+---
+--- a/bsd/dev/herolte_gl.c
++++ b/bsd/dev/herolte_gl.c
+@@ -20,6 +20,7 @@
+ #include <sys/proc.h>
+ #include <string.h>
+ #include <pexpert/pexpert.h>
++#include <sys/sysctl.h>
+ 
+ int herolte_gl_env(const char *path, int pid, const char **extra, int max);
+ uint64_t herolte_gl_dyld_flags(void);
+@@ -205,4 +206,33 @@
+ 	    launch, hgl_pid, hgl_mode);
+ 	return n;
+ }
++
++/*
++ * HERO2LTE: kern.notefe_brightness, 0-255. The AppleARMBacklight child
++ * published by SweetFramebuffer.cpp writes here; it can also be set directly
++ * from userspace (sysctl kern.notefe_brightness=128) to test the panel path.
++ * The GPU applies the level to every presented frame in herolte_gpu.c.
++ */
++extern void notefe_brightness_set(uint32_t level, const char *why);
++extern uint32_t notefe_brightness_get(void);
++
++static int
++notefe_brightness_sysctl SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int value = (int)notefe_brightness_get();
++	int error = sysctl_handle_int(oidp, &value, 0, req);
++	if (error || req->newptr == USER_ADDR_NULL) {
++		return error;
++	}
++	if (value < 0 || value > 255) {
++		return EINVAL;
++	}
++	notefe_brightness_set((uint32_t)value, "sysctl");
++	return 0;
++}
++
++SYSCTL_PROC(_kern, OID_AUTO, notefe_brightness,
++    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    NULL, 0, notefe_brightness_sysctl, "I", "HEROLTE panel brightness 0-255");
+ #endif /* ARM64_BOARD_CONFIG_HEROLTE */
+--- a/bsd/dev/herolte_gpu.c
++++ b/bsd/dev/herolte_gpu.c
+@@ -1955,6 +1955,60 @@
+ }
+ 
+ /*
++ * Panel brightness. 255 draws every pixel unchanged; lower levels multiply
++ * each pixel in the GPU's present copy by level/255, which is brightness on
++ * this AMOLED. CoreBrightness reaches this through kern.notefe_brightness and
++ * the AppleARMBacklight child in SweetFramebuffer.cpp. The floor keeps an
++ * ambient-light-less iOS from asking for 1 and leaving the panel black;
++ * boot-arg herobrightmin=N overrides the default of 64 (12..255).
++ */
++static volatile uint32_t notefe_bright_level = 255;
++static int notefe_bright_floor = -1;
++
++static uint32_t
++notefe_bright_clamp(uint32_t level)
++{
++	if (notefe_bright_floor < 0) {
++		int floor = 64;
++		PE_parse_boot_argn("herobrightmin", &floor, sizeof(floor));
++		if (floor < 12) {
++			floor = 12;
++		}
++		if (floor > 255) {
++			floor = 255;
++		}
++		notefe_bright_floor = floor;
++	}
++	if (level > 255) {
++		level = 255;
++	}
++	if (level < (uint32_t)notefe_bright_floor) {
++		level = (uint32_t)notefe_bright_floor;
++	}
++	return level;
++}
++
++void notefe_brightness_set(uint32_t level, const char *why);
++void
++notefe_brightness_set(uint32_t level, const char *why)
++{
++	static uint32_t logged;
++	level = notefe_bright_clamp(level);
++	if (level != notefe_bright_level && (++logged <= 60 || logged % 50 == 0)) {
++		printf("HEROLTE BRIGHT: %u -> %u (%s, floor %u)\n",
++		    notefe_bright_level, level, why, (unsigned)notefe_bright_floor);
++	}
++	notefe_bright_level = level;
++}
++
++uint32_t notefe_brightness_get(void);
++uint32_t
++notefe_brightness_get(void)
++{
++	return notefe_bright_level;
++}
++
++/*
+  * Draw the w x h rect at byte offset off (row stride bytes) of the surface
+  * in slot s to the whole panel, scaled, bilinear. The caller has cleaned
+  * the rect to the point of coherency. False if the GPU failed (the caller
+@@ -2028,6 +2082,14 @@
+ 		return false;   /* hfb_settled() gave up (and left VGR0) after the 1:1 layout was chosen: the CPU copies */
+ 	}
+ 	hg_wr64(scr, S_FBD + 128 + 32, target_va);
++	/* Blend A + B * C with A = 0, B = the source and C = level/255 (S_RSD+76),
++	 * instead of C = 1 - 0. At 255 this is the exact previous blend state. */
++	{
++		uint32_t level = notefe_bright_level;
++		union { float f; uint32_t u; } k = { .f = (float)level / 255.0f };
++		hg_wr32(scr, S_RSD + 72, level >= 255 ? 0xf0921921u : 0xf0921721u);
++		hg_wr32(scr, S_RSD + 76, k.u);
++	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 
+ 	hg_run_quiet = true;
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -74,6 +74,7 @@
+ /* Two panel buffers (herofb2): the Mali draws into the one not shown; the CPU writes only the first, shown first. */
+ extern "C" bool herolte_fb_two_buffers(void);
+ extern "C" void herolte_fb_primary(void);
++extern "C" void notefe_brightness_set(uint32_t level, const char *why);
+ extern "C" volatile uint64_t herolte_screen_off_at;    /* bsd/dev/herolte_gpu.c (0330) */
+ extern "C" boolean_t mach_timer_coalescing_enabled;    /* osfmk/kern/timer_call.c, sysctl kern.timer_coalescing_enabled */
+ #endif
+@@ -209,6 +210,117 @@
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+ 
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++/*
++ * CoreBrightness looks for an IODisplayParameters backlight. On this board
++ * there is no PWM backlight: the AMOLED's brightness is the pixel level the
++ * GPU presents. A child of the display (not the display itself) avoids the
++ * OLED path that stalled backboardd. notefe_bl=0 disables it.
++ */
++class AppleARMBacklight : public IOService {
++	OSDeclareDefaultStructors(AppleARMBacklight);
++public:
++	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
++
++static OSDictionary *
++notefe_range(uint32_t value)
++{
++	OSDictionary *d = OSDictionary::withCapacity(3);
++	if (d != NULL) {
++		OSNumber *n;
++		n = OSNumber::withNumber(0ULL, 32); d->setObject("min", n); n->release();
++		n = OSNumber::withNumber(65536ULL, 32); d->setObject("max", n); n->release();
++		n = OSNumber::withNumber((unsigned long long)value, 32); d->setObject("value", n); n->release();
++	}
++	return d;
++}
++
++static void
++notefe_backlight_publish(IOService *display)
++{
++	uint32_t on = 1;
++	PE_parse_boot_argn("notefe_bl", &on, sizeof(on));
++	if (!on) {
++		return;
++	}
++	AppleARMBacklight *bl = OSTypeAlloc(AppleARMBacklight);
++	if (bl == NULL || !bl->init()) {
++		IOLog("HEROLTE BRIGHT: backlight service not made\n");
++		return;
++	}
++	OSDictionary *params = OSDictionary::withCapacity(3);
++	OSDictionary *bright = notefe_range(65536);
++	OSDictionary *linear = notefe_range(65536);
++	OSDictionary *commit = OSDictionary::withCapacity(1);
++	OSNumber *zero = OSNumber::withNumber(0ULL, 32);
++	if (params == NULL || bright == NULL || linear == NULL || commit == NULL || zero == NULL) {
++		IOLog("HEROLTE BRIGHT: backlight parameters not made\n");
++		OSSafeReleaseNULL(zero);
++		OSSafeReleaseNULL(commit);
++		OSSafeReleaseNULL(linear);
++		OSSafeReleaseNULL(bright);
++		OSSafeReleaseNULL(params);
++		bl->release();
++		return;
++	}
++	commit->setObject("reg", zero);
++	params->setObject("brightness", bright);
++	params->setObject("linear-brightness", linear);
++	params->setObject("commit", commit);
++	bl->setProperty("IODisplayParameters", params);
++	bl->setProperty("backlight-control", true);
++	bl->setName("backlight");
++	bright->release();
++	linear->release();
++	commit->release();
++	zero->release();
++	params->release();
++	if (!bl->attach(display)) {
++		IOLog("HEROLTE BRIGHT: backlight service not attached\n");
++		bl->release();
++		return;
++	}
++	bl->registerService();
++	IOLog("HEROLTE BRIGHT: AppleARMBacklight published under the display\n");
++}
++
++IOReturn
++AppleARMBacklight::setProperties(OSObject *properties)
++{
++	OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
++	OSDictionary *bright = dict != NULL ? OSDynamicCast(OSDictionary, dict->getObject("brightness")) : NULL;
++	OSNumber *v = bright != NULL ? OSDynamicCast(OSNumber, bright->getObject("value")) : NULL;
++	if (v == NULL && dict != NULL) {
++		v = OSDynamicCast(OSNumber, dict->getObject("brightness"));
++	}
++	if (v == NULL) {
++		return kIOReturnSuccess;
++	}
++	/* CoreBrightness sends linear light (65536 = full). Scaling pixels gives
++	 * roughly level^2.2 on this AMOLED, so use the square root for the pixel
++	 * factor: half the slider is 181/255, not a dim 127/255. */
++	uint64_t x = v->unsigned64BitValue();
++	if (x > 65536) {
++		x = 65536;
++	}
++	uint64_t n = x * 65536, lo = 0, hi = 65536;
++	while (lo < hi) {
++		uint64_t mid = (lo + hi + 1) / 2;
++		if (mid * mid <= n) {
++			lo = mid;
++		} else {
++			hi = mid - 1;
++		}
++	}
++	uint64_t r = lo;
++	notefe_brightness_set((uint32_t)(r >= 65536 ? 255 : r * 255 / 65536), "backlight");
++	return kIOReturnSuccess;
++}
++#endif /* ARM64_BOARD_CONFIG_HEROLTE */
++
+ bool
+ AppleCLCD::start(IOService *provider)
+ {
+@@ -400,6 +512,9 @@
+ 	setProperty("external", false);
+ 	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
+ 	registerService();
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++	notefe_backlight_publish(this);
++#endif
+ 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE)

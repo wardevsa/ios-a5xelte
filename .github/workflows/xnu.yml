@@ -10,7 +10,7 @@ on:
         description: RELEASE / DEVELOPMENT / DEBUG
         default: DEVELOPMENT
       machine_config:
-        description: xnu MACHINE_CONFIG (HEROLTE = Galaxy S7, A5XELTE, SWEET)
+        description: xnu MACHINE_CONFIG (HEROLTE = Exynos 8890 S7/S7 Edge, A5XELTE, SWEET)
         default: HEROLTE
       keep_going:
         description: make -k (collect all compile errors in one run)
@@ -19,7 +19,7 @@ on:
         description: GitHub runner image (empty = macos-15-intel)
         default: ""
   push:
-    branches: [main, herolte, codex/a5xelte-bringup]
+    branches: [main, herolte, hero2lte, codex/a5xelte-bringup]
     paths:
       - "xnu/patches/**"
       - ".github/workflows/xnu.yml"
@@ -33,6 +33,8 @@ env:
   DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
   MACOS_VERSION: ${{ inputs.macos_version || '13.5' }}
   KERNEL_CONFIG: ${{ inputs.kernel_config || 'DEVELOPMENT' }}
+  # hero2lte deliberately builds as HEROLTE: the 8890 drivers in xnu/patches
+  # are keyed on ARM64_BOARD_CONFIG_HEROLTE; the Edge is selected by the ADT.
   MACHINE_CONFIG: ${{ inputs.machine_config || 'HEROLTE' }}
 
 jobs:

@@ -13,6 +13,9 @@ shim/a5xelte/out/
 shim/a5xelte/out4k/
 shim/a5xelte/outxnu/
 shim/herolte/out/
+shim/hero2lte/out/
+hero2lte-device.txt
+artifacts/
 *.img
 # the drop zone (docs/herolte-howto.md): Wi-Fi firmware from the phone's VENDOR, the network's passphrase,
 # Apple-derived device trees and payloads

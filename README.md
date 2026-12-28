@@ -13,6 +13,17 @@ is no Metal.
 the Wi-Fi firmware are not in this repository: you build the iOS root from
 Apple's IPSW in a private repository and take the firmware from your own phone.
 
+## S7 Edge (`hero2lte`) branch
+
+This checkout is the **S7 Edge SM-G935F** adaptation of the `herolte` port.
+It has its own loader (`shim/hero2lte/`), ADT generator
+(`tools/mkadt_hero2lte.py`), docs and a 3600 mAh battery constant. The XNU
+machine config stays `HEROLTE` because the Exynos 8890 drivers are keyed on
+`ARM64_BOARD_CONFIG_HEROLTE`; the Edge is identified in the device tree. Start
+with [docs/hero2lte-howto.md](docs/hero2lte-howto.md) and
+[HERO2LTE_PROGRESS.md](HERO2LTE_PROGRESS.md). No hardware test has been done
+yet on this branch.
+
 | Area | State |
 | --- | --- |
 | Boot | Samsung S-Boot loads our loader from BOOT (`shim/herolte/`), which starts XNU |
@@ -20,7 +31,7 @@ Apple's IPSW in a private repository and take the firmware from your own phone.
 | RAM | About 3 GiB: the second DRAM bank (2 GiB) plus the first bank's free pieces (0326-0329, `tools/herolte-adt-ram-banks.py`) |
 | Storage | Own Exynos UFS driver; iOS root is HFSX in USERDATA, read/write, with the system apps |
 | GPU | Mali-T880 MP12 at 650 MHz through EAGL → OSMesa/Panfrost → our kernel job service; the kernel sleeps instead of spinning while it waits for the GPU (0333-0334) |
-| Display | iOS draws an iPhone 8 screen, 750×1334 @2x, into two buffers flipped on the display (0322: no tearing); the display's VGR0 scaler enlarges each frame to the 1440×2560 panel (0338; `herovgr=0` scales on the GPU instead). Panel at a real 60 Hz (0296); CoreAnimation told 120 Hz and the kernel's timer coalescing off (0323). Brightness floor so auto-brightness without a light sensor cannot turn the screen black (0343) |
+| Display | iOS draws an iPhone 8 screen, 750×1334 @2x, into two buffers flipped on the display (0322: no tearing); the display's VGR0 scaler enlarges each frame to the 1440×2560 panel (0338; `herovgr=0` scales on the GPU instead). Panel at a real 60 Hz (0296); CoreAnimation told 120 Hz and the kernel's timer coalescing off (0323). iOS brightness slider dims the GPU present copy through an AppleARMBacklight child and `kern.notefe_brightness`, with a configurable floor so auto-brightness without a light sensor cannot turn the screen black (0347) |
 | Wi-Fi | BCM4359 over PCIe with the phone's own firmware, WPA2 handshake in the kernel, `en0` and Apple80211 for wifid: the Wi-Fi icon, internet, Safari (0308-0315) |
 | Bluetooth | Works (lists devices): the S7's Semco BCM4359C0 module with the patch file from your phone's VENDOR, `/arm-io/bluetooth` in the ADT (0342-0344, from the Galaxy Note FE port) |
 | Camera | Front camera (S5K4E6) works, through the Note FE port's camera library. Rear camera not yet |

@@ -282,7 +282,7 @@ index 9969739..6d8a0fd 100644
 +extern "C" int herolte_fg_init(void);
 +extern "C" int herolte_fg_read(unsigned *percent, unsigned *mv, int *ma,
 +    unsigned *rem_mah, unsigned *full_mah);
-+#define BATTERY_DESIGN_MAH 3000u        /* SM-G930F EB-BG930ABE */
++#define BATTERY_DESIGN_MAH 3600u        /* SM-G935F EB-BG935ABE (hero2lte branch) */
 +#else
  /* bsd/dev/sweet_spmi.c */
  extern "C" int sweet_spmi_init(void);

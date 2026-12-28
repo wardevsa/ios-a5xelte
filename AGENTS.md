@@ -1,3 +1,13 @@
+# Working on the HERO2LTE branch (Galaxy S7 Edge SM-G935F, Exynos 8890)
+
+- Read `HERO2LTE_PROGRESS.md` and `docs/hero2lte-bringup.md` first; record new
+  device evidence in the former. This branch builds the kernel as
+  `MACHINE_CONFIG=HEROLTE` on purpose; the Edge identity lives in the ADT.
+- Start from the user's stock BOOT and TWRP backup. Flashing erases USERDATA.
+  Read-only inventory (`tools/hero2lte-collect.sh`) is safe; never write EFS,
+  modem, persist, RECOVERY or the bootloader. Confirm every write with the user.
+- Keep private dumps, IPSWs, Wi-Fi firmware and network credentials out of git.
+
 # Working on the HEROLTE port (Galaxy S7 SM-G930F, Exynos 8890)
 
 - Read `HEROLTE_PROGRESS.md` and `docs/herolte-bringup.md` first; record new device evidence in the former. The A5XELTE files below are the reference implementation this port adapts.
